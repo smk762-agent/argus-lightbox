@@ -210,7 +210,10 @@ def write_gallery(
 
 def _atomic_json(dest: Path, payload: dict) -> None:
     tmp = dest.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    # A lone surrogate (half an emoji from a cut-off model reply) cannot be UTF-8. backslashreplace writes it as
+    # the JSON escape \udXXX, which reads back as the same string.
+    text = json.dumps(payload, indent=1, ensure_ascii=False) + "\n"
+    tmp.write_text(text, encoding="utf-8", errors="backslashreplace")
     tmp.replace(dest)
 
 
