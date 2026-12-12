@@ -38,6 +38,7 @@ from PIL.TiffImagePlugin import IFDRational
 import lightbox_bake.explain as explain_mod
 from lightbox_bake.exif import _shutter, read_exif
 from lightbox_bake.explain import CATEGORIES, FacetLists, explain, load_facet_lists, promote_unclassified
+from lightbox_bake.fixture_check import RANDOM_KEYS, _stable
 from lightbox_bake.folder import (
     _MIME,
     _PROFILE,
@@ -342,29 +343,39 @@ refines = st.one_of(
         },
     ),
 )
-# A caption as the bake records one (``caption_record`` and the tape reader fix the field types), with any text.
-captions = st.fixed_dictionaries(
-    {"final_caption": caption_text, "caption_variants": variant_maps},
-    optional={
-        "selected_category": st.sampled_from(OPTIONS),
-        "raw_tags": st.one_of(caption_text, st.just("red dress, tree, golden hour, 1girl"), st.none()),
-        "raw_prose": st.one_of(caption_text, st.just("A woman in a red dress under a tree."), st.none()),
-        "backend_name": st.sampled_from(["", "wd14", "hybrid"]),
-        "profile": profiles,
-        "version": st.just(1),
-        "refine": refines,
-    },
-)
+
+
+def _captions(variants: st.SearchStrategy) -> st.SearchStrategy[dict]:
+    """A caption as the bake records one (``caption_record`` and the tape reader fix the field types), with any text."""
+    return st.fixed_dictionaries(
+        {"final_caption": caption_text, "caption_variants": variants},
+        optional={
+            "selected_category": st.sampled_from(OPTIONS),
+            "raw_tags": st.one_of(caption_text, st.just("red dress, tree, golden hour, 1girl"), st.none()),
+            "raw_prose": st.one_of(caption_text, st.just("A woman in a red dress under a tree."), st.none()),
+            "backend_name": st.sampled_from(["", "wd14", "hybrid"]),
+            "profile": profiles,
+            "version": st.just(1),
+            "refine": refines,
+        },
+    )
+
+
+captions = _captions(variant_maps)
+# What the bake wrote beside a caption. A choice replaces the first three and keeps the last.
+_BESIDE_THE_CAPTION = {
+    "explain": st.just({"from": "the bake"}),
+    "facets": st.just({"detail": ["kept"]}),
+    "xmp": st.just("xmp/old.xmp"),
+    "provenance": st.just({"title": "kept"}),
+}
 gallery_photos = st.fixed_dictionaries(
     {},
     optional={
         "id": st.one_of(st.sampled_from(IDS), st.none(), st.just(1234567890123456), st.just("not-an-id")),
         "sha256": st.one_of(st.just("ab" * 32), st.just(""), st.none(), st.integers()),
         "caption": st.one_of(captions, st.none(), st.just("a string"), st.just([])),
-        "explain": st.just({"from": "the bake"}),
-        "facets": st.just({"detail": ["kept"]}),
-        "xmp": st.just("xmp/old.xmp"),
-        "provenance": st.just({"title": "kept"}),
+        **_BESIDE_THE_CAPTION,
     },
 )
 entries = st.one_of(gallery_photos, st.none(), st.integers(), st.text(max_size=3), st.just([]))
@@ -376,9 +387,18 @@ payloads = st.fixed_dictionaries(
         "version": st.just("1.3"),
     },
 )
+
+
+def _as_file(payload: dict) -> tuple[bytes, dict]:
+    """The bytes of an ``index.json`` holding *payload*, and *payload* as a reader of those bytes gets it: the same,
+    except that a high and a low surrogate side by side are the one character they spell."""
+    raw = json.dumps(payload).encode()
+    return raw, json.loads(raw)
+
+
 # (the bytes of index.json or None for no file, the parsed object or None when there is nothing usable)
 index_files = st.one_of(
-    payloads.map(lambda payload: (json.dumps(payload).encode(), payload)),
+    payloads.map(_as_file),
     st.sampled_from([None, b"", b"{", b"\xff\xfe", b"[]", b"null", b"3", b'"photos"', b"{}"]).map(
         lambda raw: (raw, None)
     ),
@@ -404,11 +424,42 @@ SPELLINGS = [
     lambda name: f"  {name}\n",
 ]
 # (what the request says, the option it means or None when it names none)
+named_options = st.tuples(st.sampled_from(OPTIONS), st.sampled_from(SPELLINGS)).map(
+    lambda pair: (pair[1](pair[0]), pair[0])
+)
 options = st.one_of(
-    st.tuples(st.sampled_from(OPTIONS), st.sampled_from(SPELLINGS)).map(lambda pair: (pair[1](pair[0]), pair[0])),
+    named_options,
     st.sampled_from(
         ["", "nope", "final", "identity2", "pose__composition", "identity\x00", "__class__", "zero shot"]
     ).map(lambda text: (text, None)),
+)
+
+# A gallery as the bake writes one, asked for photos it may hold. The strategies above are nearly always refused
+# (about 3 draws in 10,000 get as far as a changed photo), so half the draws are these, and they reach the checks
+# on a changed photo. Each photo has most of the variants; up to two entries of any shape sit among the photos.
+written_photos = st.fixed_dictionaries(
+    {
+        "id": st.sampled_from(IDS),
+        "caption": _captions(st.dictionaries(st.sampled_from(OPTIONS), caption_text, min_size=6)),
+    },
+    optional={"sha256": st.sampled_from(["ab" * 32, "cd" * 32]), **_BESIDE_THE_CAPTION},
+)
+written_payloads = st.fixed_dictionaries(
+    {
+        "photos": st.tuples(st.lists(written_photos, min_size=1, max_size=4), st.lists(entries, max_size=2)).flatmap(
+            lambda lists: st.permutations(lists[0] + lists[1])
+        )
+    },
+    optional={
+        "queue": st.sampled_from([0, -1, 2]),
+        "source": st.sampled_from(["folder", "tape"]),
+        "version": st.just("1.3"),
+    },
+)
+# (the index file, the ids asked for, the option)
+choices = st.one_of(
+    st.tuples(index_files, id_lists, options),
+    st.tuples(written_payloads.map(_as_file), st.lists(st.sampled_from(IDS), min_size=1, max_size=6), named_options),
 )
 
 _XML_CHARS = re.compile("[^\\t\\n\\r\\x20-\\ud7ff\\ue000-\\ufffd\\U00010000-\\U0010ffff]")
@@ -434,20 +485,48 @@ def _variant(photo: dict, option: str) -> str | None:
     return text if isinstance(text, str) and text.strip() else None
 
 
-@given(index=index_files, ids=id_lists, option=options)
+def _repeatable(derived: dict, chosen: str) -> dict:
+    """*derived* (``explain()``'s result) without what differs between two calls for one caption.
+
+    Lens assembles the ``training`` variants with random tag dropout and an unseeded shuffle. When one of them is
+    the chosen caption, the recomposed final caption is random too, and so is whether it matches the recorded one.
+    """
+    out = _stable(derived)
+    if chosen in RANDOM_KEYS:
+        out["explain"] = {key: value for key, value in out["explain"].items() if key != "drift"}
+        out["compare"] = {
+            mode: {key: value for key, value in entry.items() if key != "final_caption"}
+            for mode, entry in out["compare"].items()
+        }
+    return out
+
+
+def _two_photos(option: str) -> dict:
+    """An index of two photos, each with a hash, both raw outputs and its own caption for *option*."""
+    caption = {"final_caption": "a", "raw_tags": "red dress, tree, golden hour, 1girl", "raw_prose": "A woman."}
+    return {
+        "photos": [
+            {"id": IDS[0], "sha256": "ab" * 32, "caption": {**caption, "caption_variants": {option: "tree, 1girl"}}},
+            {"id": IDS[1], "sha256": "cd" * 32, "caption": {**caption, "caption_variants": {option: "1girl, tree"}}},
+        ]
+    }
+
+
+@given(choice=choices)
 @example(  # half an emoji in a caption: was a UnicodeEncodeError when the index was written back
-    index=(
-        json.dumps(
+    choice=(
+        _as_file(
             {"photos": [{"id": IDS[0], "caption": {"final_caption": "a", "caption_variants": {"setting": "b \ud83d"}}}]}
-        ).encode(),
-        {"photos": [{"id": IDS[0], "caption": {"final_caption": "a", "caption_variants": {"setting": "b \ud83d"}}}]},
-    ),
-    ids=[IDS[0]],
-    option=("setting", "setting"),
+        ),
+        [IDS[0]],
+        ("setting", "setting"),
+    )
 )
-def test_caption_choice_changes_only_the_named_photos_or_refuses_with_its_own_error(index, ids, option) -> None:
-    raw, payload = index
-    spelled, chosen = option
+# Two photos asked for in the reverse of their order in the index, each with tags and prose to recompose.
+@example(choice=(_as_file(_two_photos("setting")), [IDS[1], IDS[0]], ("setting", "setting")))
+@example(choice=(_as_file(_two_photos("training")), [IDS[1], IDS[0]], ("training", "training")))
+def test_caption_choice_changes_only_the_named_photos_or_refuses_with_its_own_error(choice) -> None:
+    (raw, payload), ids, (spelled, chosen) = choice
     wanted = list(dict.fromkeys(item for item in ids if isinstance(item, str) and re.fullmatch("[0-9a-f]{16}", item)))
     queue = payload.get("queue") if isinstance(payload, dict) else None
     if chosen is None or not wanted:
@@ -488,7 +567,7 @@ def test_caption_choice_changes_only_the_named_photos_or_refuses_with_its_own_er
         # The queue is still there (a negative count reads as none left); an index without one gets none.
         assert saved.get("queue") == (max(queue, 0) if isinstance(queue, int) else None)
         assert len(saved["photos"]) == len(before)
-        cache = []
+        cached: dict[str, dict] = {}
         for position, (old, new) in enumerate(zip(before, saved["photos"], strict=True)):
             photo_id = str(old.get("id"))
             if photo_id not in updated or last[photo_id] != position:
@@ -503,12 +582,14 @@ def test_caption_choice_changes_only_the_named_photos_or_refuses_with_its_own_er
             }
             # What depends on the caption is what a bake of the new caption writes, sidecar included.
             derived = json.loads(json.dumps(explain(caption)))
-            assert {key: new[key] for key in ("explain", "compare", "facets")} == derived
+            written = {key: new[key] for key in ("explain", "compare", "facets")}
+            assert _repeatable(written, chosen) == _repeatable(derived, chosen)
             assert new["xmp"] == f"xmp/{photo_id}.xmp"
             assert xmp_description(out / new["xmp"]) == xml_text(text)
             if isinstance(old.get("sha256"), str) and old["sha256"]:
-                cache.append({"sha256": old["sha256"], "final_caption": text, "selected_category": chosen})
-        assert result["cache"] == cache
+                cached[photo_id] = {"sha256": old["sha256"], "final_caption": text, "selected_category": chosen}
+        # One cache entry for each changed photo that has a hash, in the order asked.
+        assert result["cache"] == [cached[item] for item in updated if item in cached]
 
 
 # ── facet promotion ─────────────────────────────────────────────────────────
