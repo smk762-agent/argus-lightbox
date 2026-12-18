@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Property tests for the bake (#84), with [Hypothesis](https://hypothesis.readthedocs.io/) as a dev dependency: served paths, the multipart upload, the caption choice, facet promotion, EXIF, and a model-based test of the folder-mode index (`bake/tests/test_properties.py`, `test_index_model.py`). CI runs a fixed set of examples; a local run draws new ones, and `HYPOTHESIS_PROFILE=deep` runs thousands per test. INVARIANTS.md lists them.
 - The folder bake sends lens's service token (argus-cortex ADR-0012, smk762/argus-lens#242) as `Authorization: Bearer` on `POST /caption`. It reads `LENS_API_TOKEN`, then `ARGUS_LENS_API_TOKEN`, through argus-cortex's `peers.peer_auth_headers`, which keeps the token back over plain `http://` to a host that is neither loopback nor in `ARGUS_PLAIN_HTTP_KEY_HOSTS`, and never sends it on a redirect. That needs argus-cortex 0.20, which the bake gets with the first lens release that pins it; an older cortex sends nothing, and the pinned lens 0.17.0 checks nothing. A 401 or 503 from lens now names `ARGUS_LENS_API_TOKEN`. The bake may import `argus_cortex.peers` as well as the blob store (ADR-0015, proposed; it would supersede ADR-0009).
 - `compose.yaml` passes `ARGUS_LENS_API_TOKEN` and `LENS_API_TOKEN` to lens and to the lightbox container, sets `ARGUS_PLAIN_HTTP_KEY_HOSTS=lens:8100` for the lightbox container (with any value of your own appended), and mounts the suite settings directory into the lightbox container too, so a token in `/etc/argus/suite.env` reaches both. `.env.example`, the README and `docs/cli.md` describe them.
 
@@ -33,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The gallery server answers 404 to a request path it cannot look up (a `%00` in it, a name longer than the filesystem allows, a host `urlsplit` refuses). The request used to end without a response and with a traceback in the log.
+- The gallery server resolves a path until it stops changing before checking that it is inside the served directory.
+- A caption holding a character UTF-8 cannot carry (half an emoji from a cut-off reply) is written to `index.json` and the caption cache as its JSON escape. It used to stop the folder bake, and a caption choice on that gallery.
+- The shutter label comes from the recorded exposure itself: 1/32000 s showed no label and 1/12800 s showed `1/8000s`. An exposure too short to have a label is published without one.
+- Unclassified tags are compared with the facet lists as lower-case words joined by single underscores, so a doubled, leading or non-breaking space no longer makes a listed tag look like a new one, and one tag spelled two ways is one facet.
 - Caption cache files are written through a temp file of their own (was a fixed `<file>.json.tmp`), so two writers of one photo can't interleave in the same temp file, and a failed write leaves no temp file behind.
 - A lens response that breaks off mid-way (`http.client.IncompleteRead`, a malformed status line) is reported as a lens error and the photo is skipped, instead of aborting the folder bake.
 - `docker/lens-backend.sh` starts lens with `--host 0.0.0.0`. Lens binds `127.0.0.1` by default from 0.12 on, so with any lens after 0.11 neither the lightbox container nor the published port could reach it.

@@ -16,7 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 # Reading the recorded pipeline run: lineage rows from Postgres, image bytes from MinIO/S3.
 tape = ["argus-cortex[postgres,s3]>=0.3.0"]
-dev = ["pytest>=8.0", "ruff==0.15.16"]
+dev = ["pytest>=8.0", "hypothesis>=6.100", "ruff==0.15.16"]
 
 [project.scripts]
 lightbox-bake = "lightbox_bake.cli:main"

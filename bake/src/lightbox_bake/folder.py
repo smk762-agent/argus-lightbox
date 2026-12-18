@@ -231,7 +231,8 @@ def _replace_json(dest: Path, payload: dict[str, Any]) -> None:
     fd, name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
     tmp = Path(name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        # backslashreplace: a lone surrogate is written as its JSON escape (see index._atomic_json).
+        with os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace") as handle:
             json.dump(payload, handle, ensure_ascii=False)
         tmp.replace(dest)
     except BaseException:
