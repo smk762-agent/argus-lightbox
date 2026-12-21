@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "argus-lightbox-bake"
 version = "0.1.0"
 description = "Bake an argus-lightbox gallery index (captions, explain data, EXIF, images) from the cortex tape or a synthetic fixture"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = "MIT"
 dependencies = [
     "argus-lens>=0.18.0",
@@ -28,7 +28,7 @@ packages = ["src/lightbox_bake"]
 testpaths = ["tests"]
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py312"
 line-length = 120
 
 [tool.ruff.lint]
