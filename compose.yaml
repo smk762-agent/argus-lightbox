@@ -1,5 +1,8 @@
 # Lightbox plus the lens server that captions it.
 #
+# Set ARGUS_LENS_API_TOKEN first, in .env or the suite file: without it lens refuses every
+# caption (see .env.example).
+#
 # With PHOTOS_DIR unset, the gallery reads the signed-in user's Pictures folder:
 # ~/Pictures on Linux and macOS, %USERPROFILE%\Pictures on Windows.
 # Set PHOTOS_DIR to use another local directory, a NAS share, or a USB drive:
@@ -19,7 +22,7 @@
 #
 # Default caption is hybrid. RAM++ supplies photo tags in this container, and
 # the sentence comes from Florence, or from Ollama / ComfyUI when a model is
-# named. WD14 is not loaded. The image is pinned to argus-lens 0.17.0
+# named. WD14 is not loaded. The image is pinned to argus-lens 0.19.1
 # (LENS_TAG overrides it). Finished captions are rewritten with qwen3:8b on
 # OLLAMA_URL. ARGUS_REFINE=off keeps the assembled caption. With no Ollama
 # URL, refinement stays off. WD14 remains the booru / anime opt-in:
@@ -39,7 +42,7 @@ name: argus-lightbox
 
 services:
   lens:
-    image: ghcr.io/smk762/argus-lens:${LENS_TAG:-0.17.0}
+    image: ghcr.io/smk762/argus-lens:${LENS_TAG:-0.19.1}
     # How the suite finds this service (argus-cortex#212): argus-iris's node agents read these
     # labels and list it in the suite directory as peer "lens". The port is the one lens listens
     # on in this stack (docker/lens-backend.sh starts it on 8100, not the image's 8080).
@@ -85,16 +88,15 @@ services:
       ARGUS_OCR_URL: ${ARGUS_OCR_URL:-}
       LENS_POSE_URL: ${LENS_POSE_URL:-}
       ARGUS_PUPPET_URL: ${ARGUS_PUPPET_URL:-}
-      # Lens's service token (argus-cortex ADR-0012): from a lens release that checks it, every write
+      # Lens's service token (argus-cortex ADR-0012): every write
       # route (POST /caption included) wants `Authorization: Bearer <token>`, and with none set they
       # answer 503, since lens listens on 0.0.0.0 here. The lightbox container gets the same values.
-      # Blank falls through to the suite file. The pinned 0.17.0 checks no token.
+      # Blank falls through to the suite file.
       ARGUS_LENS_API_TOKEN: ${ARGUS_LENS_API_TOKEN:-}
       LENS_API_TOKEN: ${LENS_API_TOKEN:-}
     entrypoint: ["/bin/sh", "/lens-backend.sh"]
     # Loopback only: lightbox reaches lens as http://lens:8100 on the compose network, and POST /caption
-    # spends whatever provider keys are set (and has no authentication unless a lens service token is
-    # set and the lens release checks it). LENS_BIND=0.0.0.0 publishes it
+    # spends whatever provider keys are set, for anyone holding the token. LENS_BIND=0.0.0.0 publishes it
     # on every interface (another host's suite service calling it); firewall the port if you do.
     ports:
       - "${LENS_BIND:-127.0.0.1}:${LENS_PORT:-8100}:8100"
@@ -113,6 +115,9 @@ services:
       - "8120"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    depends_on:
+      lightbox-cache-owner:
+        condition: service_completed_successfully
     healthcheck:
       test:
         [
@@ -127,16 +132,18 @@ services:
       start_period: 90s
     restart: unless-stopped
 
-  # The lightbox image runs as uid 1000. A lightbox-cache volume written by an older image that ran
-  # as root holds root-owned captions and renditions, which that user can't replace or delete. This
-  # gives everything in the volume not already uid 1000's to it, then exits; lightbox starts after it.
-  lightbox-cache-owner:  # nosemgrep: service-peer-label  one-shot: gives the cache volume to the lightbox image's user, then exits
+  # The lightbox and lens images run as uid 1000. A volume written by an older image that ran as root
+  # holds root-owned files that user can't replace or delete, and a new lens-models volume is
+  # root-owned, since the lens image has no /cache. This gives everything in both volumes not already
+  # uid 1000's to it, then exits; lens and lightbox start after it.
+  lightbox-cache-owner:  # nosemgrep: service-peer-label  one-shot: gives both volumes to uid 1000, then exits
     image: python:3.13-slim-bookworm
     user: root
     volumes:
       - lightbox-cache:/var/lib/lightbox
+      - lens-models:/var/lib/lens-models
     restart: "no"
-    command: ["sh", "-c", "find /var/lib/lightbox ! -user 1000 -exec chown 1000:1000 {} +"]
+    command: ["sh", "-c", "find /var/lib/lightbox /var/lib/lens-models ! -user 1000 -exec chown 1000:1000 {} +"]
 
   lightbox:  # nosemgrep: service-peer-label  the gallery UI, not a suite service (its /health is not ServiceHealth)
     build:

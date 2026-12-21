@@ -149,7 +149,7 @@ def test_the_recorded_caption_is_published_even_when_recomposition_disagrees(tmp
 
 
 def test_the_lightbox_image_runs_as_a_non_root_user_that_owns_its_cache() -> None:
-    """The runtime stage's last USER is lightbox (uid 1000), and compose hands the cache volume to that uid."""
+    """The runtime stage's last USER is lightbox (uid 1000), and compose hands the cache and model volumes to that uid."""
     lines = [line.strip() for line in (REPO / "Dockerfile").read_text().splitlines()]
     runtime = lines[max(i for i, line in enumerate(lines) if line.upper().startswith("FROM ")) :]
     users = [line.split(None, 1)[1] for line in runtime if line.upper().startswith("USER ")]
@@ -159,8 +159,9 @@ def test_the_lightbox_image_runs_as_a_non_root_user_that_owns_its_cache() -> Non
     assert any("chown lightbox:lightbox /var/lib/lightbox" in line for line in runtime)
 
     compose = (REPO / "compose.yaml").read_text()
-    assert "find /var/lib/lightbox ! -user 1000 -exec chown 1000:1000 {} +" in compose
-    assert "lightbox-cache-owner:\n        condition: service_completed_successfully" in compose
+    assert "find /var/lib/lightbox /var/lib/lens-models ! -user 1000 -exec chown 1000:1000 {} +" in compose
+    # Both lens (uid 1000, and no /cache in its image) and lightbox wait for the volumes.
+    assert compose.count("lightbox-cache-owner:\n        condition: service_completed_successfully") == 2
     assert "docker compose run --rm --no-deps lightbox-cache-owner" in (REPO / "Makefile").read_text()
 
 
