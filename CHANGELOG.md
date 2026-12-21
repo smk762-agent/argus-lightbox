@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Bombadil explores the hosted demo's build in CI and checks its properties in every state (`web/bombadil/spec.ts`, `make bombadil`, #84). The job does not fail CI yet.
 - A `v*` tag creates the GitHub Release, with the version's section of this file as its notes (`.github/workflows/release.yml`, #90).
 - Component tests: a `*.test.tsx` file can run under jsdom with `@testing-library/react`, starting with the copy button (#88).
 - The hosted demo serves `robots.txt` and `sitemap.xml`; the sitemap lists each page's canonical link.
@@ -45,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On the hosted demo, "Use as final" in the Caption tab is disabled. It posted to a server a static site doesn't have.
+- A selected filter stays listed in the sidebar when its group is collapsed and it ranks below the first eight terms.
 - The gallery server answers 404 to a request path it cannot look up (a `%00` in it, a name longer than the filesystem allows, a host `urlsplit` refuses). The request used to end without a response and with a traceback in the log.
 - The gallery server resolves a path until it stops changing before checking that it is inside the served directory.
 - A caption holding a character UTF-8 cannot carry (half an emoji from a cut-off reply) is written to `index.json` and the caption cache as its JSON escape. It used to stop the folder bake, and a caption choice on that gallery.
