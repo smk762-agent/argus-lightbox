@@ -11,6 +11,11 @@ permissions:
 jobs:
   bake:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The floor in bake/pyproject.toml, and the version the image runs.
+        python-version: ["3.12", "3.13"]
     defaults:
       run:
         working-directory: bake
@@ -19,7 +24,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.5"
-      - run: uv venv --python 3.12 && uv pip install -e ".[dev,tape]"
+      - run: uv venv --python ${{ matrix.python-version }} && uv pip install -e ".[dev,tape]"
       - run: .venv/bin/ruff check . && .venv/bin/ruff format --check .
       - run: .venv/bin/pytest -q
       # The committed fixture (web/public/data) must be what the current bake writes. A lens or Pillow
