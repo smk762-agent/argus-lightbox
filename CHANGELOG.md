@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
 ### Added
 
 - The hosted demo serves `robots.txt` and `sitemap.xml`; the sitemap lists each page's canonical link.
@@ -19,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The lens container mounts the suite settings directory, `/etc/argus:/etc/argus:ro`, with `group_add: ["8120"]` (argus-cortex 0.17, ADR-0009, smk762/argus-cortex#243), so lens reads `/etc/argus/suite.env`. `compose.gpu.yaml` inherits both. A host without the directory still starts. It also passes `LENS_OCR_URL`, `ARGUS_OCR_URL`, `LENS_POSE_URL` and `ARGUS_PUPPET_URL` through; blank values fall through to the file (#59).
 - The Caption tab's "Captioned by" line names the tag and prose models and the prompt preset lens recorded, for example "tags by … (ram), prose by qwen3-vl:8b-instruct (openai-compat) with the "straightforward" prompt preset". The bake carries lens 0.17's `metadata.backends` (smk762/argus-lens#188) into each photo as `caption.backends`, keeping only lens's five fields. That's `index.json` **1.3**, an additive change. A caption from an older lens shows only the backend name, as before. Closes item 3 of #21.
 - `OLLAMA_URL` and `COMFYUI_URL` fall back to the suite-wide `ARGUS_OLLAMA_URL` and `ARGUS_COMFYUI_URL` (smk762/argus-cortex#209). `ARGUS_OLLAMA_URL` adds the same `qwen3-8b` suffix to the caption cache key. `docker/lens-backend.sh` treats `off` or `none` as unset (#59).
+- The hosted demo's deploy sends each production page to IndexNow once the site serves it.
 
 ### Changed
 
@@ -28,10 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rules.test.ts` catches more raw colours (named colours in quotes, `hwb()`/`lab()`/`lch()`/`color()`/`color-mix()`, Tailwind palette classes like `text-white`), stray hex on the same line as the `--dh-accent` override, and font sizes set through `var()`, `clamp()`, `calc()` or a unit it can't size. It found the Metadata tab's "Download .txt" button using `text-white` on the accent; that's `text-on-accent` now.
 - CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
 - CI calls argus-ci at its `v1.2.0` release (suite-rules, suite-check, pages-deploy). The suite-rules baseline takes the hits of the rules new to it (`agent-instruction-owners` 2, `data-path-join` 2, `dockerfile-user-copy` 2) as their to-do list.
-- `compose.yaml` pins argus-lens **0.17.0** (was 0.10.0), so the lens container reports argus-cortex's health contract and the suite directory lists it as on contract, and records which models made each caption. The bake requires argus-lens 0.17.0. `LENS_TAG` still overrides the pin. Captions cached by the older lens are kept until the cache key changes or `RECAPTION=1` is set.
+- `compose.yaml` pins argus-lens **0.17.0** (was 0.10.0), so the lens container reports argus-cortex's health contract and the suite directory lists it as on contract, and records which models made each caption. The bake requires argus-lens 0.18.0 or later. `LENS_TAG` still overrides the pin. Captions cached by the older lens are kept until the cache key changes or `RECAPTION=1` is set.
 - The lens help links follow lens 0.16.0's docs split (smk762/argus-lens#171): from 0.16.0 on, "Features and backends", "Command-line interface", "Refinement" and "XMP sidecars and Immich" link to `docs/backends.md`, `docs/usage.md#cli`, `docs/refinement.md` and `docs/immich.md`, because those README anchors are gone. A gallery baked with an older lens keeps its README links.
 - The lightbox container in `compose.yaml` is marked `# nosemgrep: service-peer-label` (the gallery UI, not a suite peer), so argus-ci's `service-peer-label` rule passes.
 - The hosted demo's 205 photos are re-captioned with argus-lens **0.17.0** (was 0.11.0): RAM++ tags, `qwen3-vl:8b-instruct` prose with the `straightforward` preset, and the identity caption refined by `qwen3:8b`. Each caption records those models, so the Caption tab's "Captioned by" line names them. Recomposition agrees with every recorded caption (no `explain.drift`). Ten photos have new ids, because their source files were fetched again and their bytes changed, so old links to those photos no longer open them. The README now describes this run; it had described an earlier development build and prompt (#58).
+- **Security:** the lightbox image runs as `lightbox` (uid 1000), not root. A one-shot `lightbox-cache-owner` service in `compose.yaml` hands a cache volume an older, root-run image wrote over to that user, and `make purge` runs it first (ADR-0013).
+- The hosted demo's production now deploys from `v*` release tags, not from a branch push. Each `dev` commit that passes CI deploys to staging (https://dev.argus-lightbox.pages.dev, `noindex`).
+- The hosted demo's family strip adds **Proof** and **Iris** (dh-shared 1.2.11).
 
 ### Fixed
 
@@ -43,6 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Caption cache files are written through a temp file of their own (was a fixed `<file>.json.tmp`), so two writers of one photo can't interleave in the same temp file, and a failed write leaves no temp file behind.
 - A lens response that breaks off mid-way (`http.client.IncompleteRead`, a malformed status line) is reported as a lens error and the photo is skipped, instead of aborting the folder bake.
 - `docker/lens-backend.sh` starts lens with `--host 0.0.0.0`. Lens binds `127.0.0.1` by default from 0.12 on, so with any lens after 0.11 neither the lightbox container nor the published port could reach it.
+- The hosted demo's CSP allows the Cloudflare Web Analytics script, which browsers had been dropping, so page views are recorded.
+- A protocol-relative `NEXT_PUBLIC_DATA_URL` (`//host/path`) is treated as another origin, by the build and by the CSP.
+- **Security:** the post-build steps run when the checkout path holds a space, `#`, non-ASCII characters or a symlink. They were skipped with exit 0, so a build shipped with no CSP, Trusted Types policy or `_headers`.
+- The folder bake refuses a lens URL that is not `http(s)`, including by redirect, and `folder --limit` below 1 is a usage error.
+- A non-finite EXIF number (a zero denominator) no longer reaches `index.json` as `NaN` or crashes the bake, and a zero focal length, aperture or ISO is left out.
+- The bake writes the new index before it prunes renditions, so a failed write leaves the old index with every file it names.
 
 ## [0.2.0] - 2026-11-19
 
@@ -115,6 +127,7 @@ The first release: the standalone demo for argus-lens.
 - **Docs:** README, `docs/cli.md` (every subcommand and flag, and running without Docker), and the Argus suite map in `CLAUDE.md`.
 - **CI** on `dev` and `main`: ruff, pytest, eslint, tsc, vitest, the build, and the suite check.
 
-[Unreleased]: https://github.com/smk762/argus-lightbox/compare/v0.2.0...dev
+[Unreleased]: https://github.com/smk762/argus-lightbox/compare/v0.3.0...dev
+[0.3.0]: https://github.com/smk762/argus-lightbox/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/smk762/argus-lightbox/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/smk762/argus-lightbox/releases/tag/v0.1.0
