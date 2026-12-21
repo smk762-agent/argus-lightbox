@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI uses argus-ci v1.4.0 (`suite-rules`, `suite-check`, `pages-deploy`). Its new `cortex-util-copy` hit, `folder.file_sha256`, is baselined: the bake's cortex comes through argus-lens, which caps it below 0.21, and `argus_cortex.hashing.sha256_file` is newer than that. The argus-cortex pin is unchanged for the same reason.
 - **Security:** `compose.yaml` publishes the gallery and lens on `127.0.0.1` only (were every interface). The gallery serves the whole photo folder without a login, and lens's `POST /caption` is unauthenticated and spends whatever provider keys are set. `LIGHTBOX_BIND=0.0.0.0` and `LENS_BIND=0.0.0.0` restore the old exposure; the lightbox container still reaches lens as `http://lens:8100` on the compose network either way, and `docker/lens-backend.sh` keeps `--host 0.0.0.0` inside the container for that.
 - The caption cache key also covers `ARGUS_REFINE_BASE_URL`, `ARGUS_REFINE_MODEL`, `ARGUS_REFINE_VARIANTS`, `ARGUS_REFINE_IMAGE`, `ARGUS_OPENAI_COMPAT_MODEL` and `ARGUS_OPENAI_COMPAT_PROMPT`, so changing the rewriter or the prose model re-captions instead of reusing the old caption. Unset, they leave the key (and existing caches) as they were.
 - CI's `dh-shared` job checks the vendored shared layer against the manifest committed in `web/vendor/dh/`, so its result depends only on the commit. The comparison with dragonhound.dev's live manifest still runs, but no longer fails the job.
