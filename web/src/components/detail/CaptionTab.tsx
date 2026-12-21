@@ -29,6 +29,7 @@ export function CaptionTab({
   lensVersion,
   terms,
   applying,
+  readOnly = false,
   onUse,
 }: {
   photo: ListPhoto;
@@ -36,6 +37,8 @@ export function CaptionTab({
   lensVersion: string;
   terms: string[];
   applying: boolean;
+  /** The hosted demo: there is no server to save a caption choice to. */
+  readOnly?: boolean;
   onUse: (category: string) => void;
 }) {
   const { caption } = photo;
@@ -117,7 +120,8 @@ export function CaptionTab({
                 <span className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={applying || key === caption.selected_category}
+                    disabled={readOnly || applying || key === caption.selected_category}
+                    title={readOnly ? "Not in this demo: saving a caption choice needs a local gallery" : undefined}
                     onClick={() => onUse(key)}
                     className="text-caption text-link hover:underline disabled:text-text-muted disabled:no-underline"
                   >

@@ -713,3 +713,33 @@ def test_a_refused_write_names_the_lens_token(tmp_path, monkeypatch) -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_the_bake_stops_when_lens_wants_a_token_it_has_not_got(monkeypatch) -> None:
+    import pytest
+
+    from lightbox_bake.folder import wait_until_ready
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            body = b'{"status": "ok", "api_token_required": true}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        _fake_cortex_peers(monkeypatch, [], token=None)
+        with pytest.raises(SystemExit, match="ARGUS_LENS_API_TOKEN"):
+            wait_until_ready(url, timeout_s=5)
+        _fake_cortex_peers(monkeypatch, [])
+        wait_until_ready(url, timeout_s=5)
+    finally:
+        server.shutdown()
+        server.server_close()

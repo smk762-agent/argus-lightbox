@@ -261,7 +261,10 @@ def _lens_endpoint(lens_url: str, path: str) -> str:
 
 
 def wait_until_ready(lens_url: str, *, timeout_s: float = _READY_TIMEOUT_S) -> None:
-    """Block until ``GET /health`` succeeds. The first caption is what loads the model."""
+    """Block until ``GET /health`` succeeds. The first caption is what loads the model.
+
+    Stops at once when lens says its write routes need a token and there is none to send: every upload would fail.
+    """
     try:
         health = _lens_endpoint(lens_url, "/health")
     except LensError as exc:
@@ -272,12 +275,26 @@ def wait_until_ready(lens_url: str, *, timeout_s: float = _READY_TIMEOUT_S) -> N
         try:
             with _OPENER.open(health, timeout=5) as response:
                 if response.status == 200:
+                    if _wants_token(response) and not lens_auth_headers(lens_url):
+                        raise SystemExit(
+                            f"lens at {lens_url} needs its service token: set ARGUS_LENS_API_TOKEN for lens and for "
+                            "the bake (over plain http, list the lens host:port in ARGUS_PLAIN_HTTP_KEY_HOSTS)"
+                        )
                     return
                 last = f"HTTP {response.status}"
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             last = str(exc)
         time.sleep(2)
     raise SystemExit(f"lens at {lens_url} did not become ready ({last})")
+
+
+def _wants_token(health: Any) -> bool:
+    """True when a ``/health`` body says ``api_token_required``. An older lens, or a body that isn't JSON, doesn't."""
+    try:
+        body = json.load(health)
+    except (ValueError, http.client.HTTPException):
+        return False
+    return isinstance(body, dict) and body.get("api_token_required") is True
 
 
 def _header_filename(name: str) -> str:
