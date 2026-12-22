@@ -198,7 +198,7 @@ def _index_lock(out_dir: Path) -> Iterator[None]:
 def _write_gallery_locked(
     out_dir: Path, photos: list[dict], *, source: str, queue: int | None = None, caption_params: dict | None = None
 ) -> None:
-    """Atomically rewrite ``index.json``. Caller holds ``_index_lock`` for live galleries."""
+    """Atomically rewrite ``index.json``. Caller holds ``_index_lock``."""
     out_dir.mkdir(parents=True, exist_ok=True)
     index = {
         "version": INDEX_VERSION,
@@ -229,11 +229,8 @@ def write_gallery(
     out_dir: Path, photos: list[dict], *, source: str, queue: int | None = None, caption_params: dict | None = None
 ) -> None:
     """Atomically rewrite ``index.json``. ``queue`` is how many folder images are still uncaptioned."""
-    if queue is not None:
-        with _index_lock(out_dir):
-            _write_gallery_locked(out_dir, photos, source=source, queue=queue, caption_params=caption_params)
-        return
-    _write_gallery_locked(out_dir, photos, source=source, queue=queue, caption_params=caption_params)
+    with _index_lock(out_dir):
+        _write_gallery_locked(out_dir, photos, source=source, queue=queue, caption_params=caption_params)
 
 
 def _atomic_json(dest: Path, payload: dict) -> None:
