@@ -14,7 +14,6 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -227,13 +226,23 @@ def _replace_json(dest: Path, payload: dict[str, Any]) -> None:
     """Write *payload* to *dest* through a temp file of its own, so two writers of one hash never share a temp file.
 
     The temp name ends in ``.tmp``, so :func:`prune_cache` never mistakes a leftover one for a caption.
+    Using ``os.open`` with ``0o666`` preserves the normal process umask instead of ``mkstemp``'s ``0o600``.
     """
-    fd, name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
-    tmp = Path(name)
+    for _ in range(10):
+        tmp = dest.parent / f".{dest.name}.{uuid.uuid4().hex}.tmp"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise FileExistsError(f"could not create a unique temp file for {dest}")
     try:
         # backslashreplace: a lone surrogate is written as its JSON escape (see index._atomic_json).
         with os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace") as handle:
             json.dump(payload, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
         tmp.replace(dest)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -478,7 +487,10 @@ def stream_folder(
                 print(f"  skipped {rel}: {exc}", file=sys.stderr)
                 publish()
                 continue
-            _write_cache(cache, sha256, caption)
+            try:
+                _write_cache(cache, sha256, caption)
+            except OSError as exc:
+                print(f"  warning: could not cache {rel}: {exc}", file=sys.stderr)
             _add_photo(_record(path, sha256, caption), out, photos, stats)
             publish()
     elif stats.baked:
