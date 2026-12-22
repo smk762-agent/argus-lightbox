@@ -61,18 +61,6 @@
    "count": 2
   },
   {
-   "rule": "dockerfile-user-copy",
-   "path": "bake/tests/test_rules.py",
-   "text": "assert any(\"useradd --uid 1000 \" in line and line.endswith(\"lightbox \\\\\") for line in runtime)",
-   "count": 1
-  },
-  {
-   "rule": "dockerfile-user-copy",
-   "path": "bake/tests/test_rules.py",
-   "text": "users = [line.split(None, 1)[1] for line in runtime if line.upper().startswith(\"USER \")]",
-   "count": 1
-  },
-  {
    "rule": "peer-url-fallback",
    "path": "bake/src/lightbox_bake/cli.py",
    "text": "folder.add_argument(\"--lens-url\", default=os.environ.get(\"LENS_URL\", \"http://127.0.0.1:8100\"))",
