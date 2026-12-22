@@ -310,10 +310,13 @@ def _write_cache(cache: Path | None, sha256: str, caption: dict[str, Any]) -> No
 
 
 def _lens_endpoint(lens_url: str, path: str) -> str:
-    """``lens_url`` + ``path``, refusing anything but http(s): urllib would otherwise open file:// and ftp:// too."""
-    if urlparse(lens_url).scheme not in ("http", "https"):
+    """``lens_url`` + ``path``, refusing non-http(s) URLs, missing hosts, or query/fragment components."""
+    parsed = urlparse(lens_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise LensError(f"the lens URL must start with http:// or https://, not {lens_url!r}")
-    return lens_url.rstrip("/") + path
+    if parsed.query or parsed.fragment or "?" in lens_url or "#" in lens_url:
+        raise LensError(f"the lens URL must not include a query or fragment: {lens_url!r}")
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path.rstrip('/')}{path}"
 
 
 def wait_until_ready(lens_url: str, *, timeout_s: float = _READY_TIMEOUT_S) -> str | None:

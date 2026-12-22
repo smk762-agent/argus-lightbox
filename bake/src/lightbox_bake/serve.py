@@ -103,9 +103,15 @@ _PAGE = """<!DOCTYPE html>
 def _status_page(data_root: Path) -> bytes:
     """A page shown until the bake has written ``index.json``."""
     error = data_root / "error.txt"
-    if error.is_file():
+    error_text: str | None = None
+    try:
+        if error.is_file():
+            error_text = error.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        error_text = None
+    if error_text is not None:
         # The error text can quote filenames and lens responses; it is shown as text, never markup.
-        message = html.escape(error.read_text(encoding="utf-8", errors="replace").strip() or "Captioning failed.")
+        message = html.escape(error_text or "Captioning failed.")
         refresh = ""
     else:
         message = "Captioning photos. This page refreshes on its own, and the gallery opens here when that finishes."
@@ -151,7 +157,12 @@ def make_handler(html_root: Path, data_root: Path, cache_root: Path | None = Non
             mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
             # index.json and status.json change while a folder is captioning.
             cache = "no-store" if path.suffix == ".json" else None
-            self._send(200, mime, path.read_bytes(), cache=cache)
+            try:
+                body = path.read_bytes()
+            except OSError:
+                self._send(404, "text/plain; charset=utf-8", b"not found\n")
+                return
+            self._send(200, mime, body, cache=cache)
 
         def do_POST(self) -> None:
             # Choosing a variant rewrites the index. It is not a static file.
