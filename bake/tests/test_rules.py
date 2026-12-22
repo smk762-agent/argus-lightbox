@@ -150,9 +150,8 @@ def test_the_recorded_caption_is_published_even_when_recomposition_disagrees(tmp
     assert photo["explain"]["drift"] is True
 
 
-def test_the_lightbox_image_runs_as_a_non_root_user_that_owns_its_cache() -> (
-    None
-):  # nosemgrep: dockerfile-user-copy checks bake RUN and ENTRYPOINT order relative to USER lightbox
+# nosemgrep: dockerfile-user-copy checks bake RUN/ENTRYPOINT order and uid 1000 against USER lightbox
+def test_the_lightbox_image_runs_as_a_non_root_user_that_owns_its_cache() -> None:
     """The bake and server run after USER lightbox (uid 1000), and compose hands the cache and model volumes to it."""
     lines = [line.strip() for line in (REPO / "Dockerfile").read_text().splitlines()]
     runtime = lines[max(i for i, line in enumerate(lines) if line.upper().startswith("FROM ")) :]
