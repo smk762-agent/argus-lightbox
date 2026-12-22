@@ -14,7 +14,6 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -31,7 +30,7 @@ from lightbox_bake.index import (
     renditions_present,
     write_gallery,
 )
-from lightbox_bake.sources import SourceRecord, backends_record, refine_record
+from lightbox_bake.sources import SourceRecord, backends_record, lens_version_record, monochrome_record, refine_record
 
 # Same set lens's filesystem connector walks, plus ``.tif`` (common on cameras;
 # the upload endpoint captions bytes, so the suffix only decides what we send).
@@ -128,6 +127,10 @@ def caption_record(payload: dict[str, Any]) -> dict[str, Any]:
     backends = backends_record(payload)
     if backends is not None:
         record["backends"] = backends
+    if monochrome_record(payload):
+        record["monochrome"] = True
+    if (lens_version := lens_version_record(payload)) is not None:
+        record["lens_version"] = lens_version
     return record
 
 
@@ -179,8 +182,16 @@ def _read_cache(cache: Path | None, sha256: str) -> dict[str, Any] | None:
         return None
 
 
+def _has_chosen_caption(path: Path) -> bool:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(payload, dict) and payload.get("caption_chosen") is True
+
+
 def prune_cache(cache: Path | None, keep: set[str]) -> int:
-    """Delete caption files whose sha256 is not in *keep*. Returns how many were removed."""
+    """Delete caption files whose sha256 is not in *keep*, keeping user-chosen captions. Returns how many were removed."""
     if cache is None or not cache.is_dir():
         return 0
     removed = 0
@@ -188,6 +199,8 @@ def prune_cache(cache: Path | None, keep: set[str]) -> int:
         if not path.is_file() or not path.name.endswith(".json"):
             continue
         if path.name.split(".", 1)[0] not in keep:
+            if _has_chosen_caption(path):
+                continue
             path.unlink()
             removed += 1
     return removed
@@ -219,6 +232,7 @@ def remember_caption_choice(cache: Path, sha256: str, *, final_caption: str, sel
         return False
     payload["final_caption"] = final_caption
     payload["selected_category"] = selected_category
+    payload["caption_chosen"] = True
     _replace_json(path, payload)
     return True
 
@@ -227,13 +241,23 @@ def _replace_json(dest: Path, payload: dict[str, Any]) -> None:
     """Write *payload* to *dest* through a temp file of its own, so two writers of one hash never share a temp file.
 
     The temp name ends in ``.tmp``, so :func:`prune_cache` never mistakes a leftover one for a caption.
+    Using ``os.open`` with ``0o666`` preserves the normal process umask instead of ``mkstemp``'s ``0o600``.
     """
-    fd, name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
-    tmp = Path(name)
+    for _ in range(10):
+        tmp = dest.parent / f".{dest.name}.{uuid.uuid4().hex}.tmp"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise FileExistsError(f"could not create a unique temp file for {dest}")
     try:
         # backslashreplace: a lone surrogate is written as its JSON escape (see index._atomic_json).
         with os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace") as handle:
             json.dump(payload, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
         tmp.replace(dest)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -250,6 +274,10 @@ def _write_cache(cache: Path | None, sha256: str, caption: dict[str, Any]) -> No
         stored["refine"] = caption["refine"]
     if isinstance(caption.get("backends"), dict):
         stored["backends"] = caption["backends"]
+    if caption.get("monochrome") is True:
+        stored["monochrome"] = True
+    if caption.get("lens_version"):
+        stored["lens_version"] = caption["lens_version"]
     _replace_json(dest, stored)
 
 
@@ -263,8 +291,10 @@ def _lens_endpoint(lens_url: str, path: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}{parsed.path.rstrip('/')}{path}"
 
 
-def wait_until_ready(lens_url: str, *, timeout_s: float = _READY_TIMEOUT_S) -> None:
-    """Block until ``GET /health`` succeeds. The first caption is what loads the model.
+def wait_until_ready(lens_url: str, *, timeout_s: float = _READY_TIMEOUT_S) -> str | None:
+    """Block until ``GET /health`` succeeds, and return the version lens reports there, if any.
+
+    The first caption is what loads the model.
 
     Stops at once when lens says its write routes need a token and there is none to send: every upload would fail.
     """
@@ -278,12 +308,13 @@ def wait_until_ready(lens_url: str, *, timeout_s: float = _READY_TIMEOUT_S) -> N
         try:
             with _OPENER.open(health, timeout=5) as response:
                 if response.status == 200:
-                    if _wants_token(response) and not lens_auth_headers(lens_url):
+                    body = _health_body(response)
+                    if body.get("api_token_required") is True and not lens_auth_headers(lens_url):
                         raise SystemExit(
                             f"lens at {lens_url} needs its service token: set ARGUS_LENS_API_TOKEN for lens and for "
                             "the bake (over plain http, list the lens host:port in ARGUS_PLAIN_HTTP_KEY_HOSTS)"
                         )
-                    return
+                    return lens_version_record({"lens_version": body.get("version")})
                 last = f"HTTP {response.status}"
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             last = str(exc)
@@ -291,13 +322,13 @@ def wait_until_ready(lens_url: str, *, timeout_s: float = _READY_TIMEOUT_S) -> N
     raise SystemExit(f"lens at {lens_url} did not become ready ({last})")
 
 
-def _wants_token(health: Any) -> bool:
-    """True when a ``/health`` body says ``api_token_required``. An older lens, or a body that isn't JSON, doesn't."""
+def _health_body(health: Any) -> dict[str, Any]:
+    """The ``/health`` body, or ``{}`` when it isn't a JSON object."""
     try:
         body = json.load(health)
     except (ValueError, http.client.HTTPException):
-        return False
-    return isinstance(body, dict) and body.get("api_token_required") is True
+        return {}
+    return body if isinstance(body, dict) else {}
 
 
 def _header_filename(name: str) -> str:
@@ -330,8 +361,8 @@ def _multipart(filename: str, content: bytes, mime: str) -> tuple[bytes, str]:
 def lens_auth_headers(lens_url: str) -> dict[str, str]:
     """The ``Authorization`` header for lens's write routes, or ``{}`` (argus-cortex ADR-0012, ADR-0015).
 
-    Cortex's ``peer_auth_headers`` reads ``LENS_API_TOKEN``, then ``ARGUS_LENS_API_TOKEN``, from the environment and
-    then the suite file, and keeps the token back over plain ``http://`` to a host that is neither loopback nor in
+    Cortex's ``peer_auth_headers`` reads ``ARGUS_LENS_API_TOKEN``, then the old ``LENS_API_TOKEN`` (the order lens 0.20
+    uses), each from the environment and then the suite file, and keeps the token back over plain ``http://`` to a host that is neither loopback nor in
     ``ARGUS_PLAIN_HTTP_KEY_HOSTS``. Cortex before 0.20 has no ``peer_auth_headers``. Only lens releases that predate
     service tokens install it, so nothing is sent then.
     """
@@ -339,7 +370,7 @@ def lens_auth_headers(lens_url: str) -> dict[str, str]:
         from argus_cortex.peers import peer_auth_headers
     except ImportError:
         return {}
-    return peer_auth_headers("lens", lens_url, "LENS_API_TOKEN")
+    return peer_auth_headers("lens", lens_url, "ARGUS_LENS_API_TOKEN", "LENS_API_TOKEN")
 
 
 def caption_file(lens_url: str, path: Path, data: bytes) -> dict[str, Any]:
@@ -470,7 +501,7 @@ def stream_folder(
 
     if pending:
         print(f"captioning {len(pending)} image(s) via {lens_url} ({stats.baked} cached)", flush=True)
-        wait_until_ready(lens_url)
+        lens_version = wait_until_ready(lens_url)
         for path, sha256 in pending:
             rel = path.relative_to(root).as_posix()
             print(f"captioning {rel}", flush=True)
@@ -481,7 +512,12 @@ def stream_folder(
                 print(f"  skipped {rel}: {exc}", file=sys.stderr)
                 publish()
                 continue
-            _write_cache(cache, sha256, caption)
+            if lens_version:
+                caption["lens_version"] = lens_version
+            try:
+                _write_cache(cache, sha256, caption)
+            except OSError as exc:
+                print(f"  warning: could not cache {rel}: {exc}", file=sys.stderr)
             _add_photo(_record(path, sha256, caption), out, photos, stats)
             publish()
     elif stats.baked:

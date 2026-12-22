@@ -126,6 +126,18 @@ def test_caption_record_keeps_the_recorded_backends_and_the_cache_round_trips_th
     assert _read_cache(tmp_path, sha)["backends"] == recorded["backends"]
 
 
+def test_caption_record_keeps_the_monochrome_flag_and_the_cache_round_trips_it(tmp_path, monkeypatch) -> None:
+    from lightbox_bake.folder import _read_cache, _write_cache
+
+    recorded = caption_record({**_lens_payload(), "metadata": {"monochrome": True}})
+    assert recorded["monochrome"] is True
+    assert "monochrome" not in caption_record({**_lens_payload(), "metadata": {"monochrome": False}})
+    monkeypatch.delenv("CAPTION_CACHE_KEY", raising=False)
+    sha = "ef" * 32
+    _write_cache(tmp_path, sha, recorded)
+    assert _read_cache(tmp_path, sha)["monochrome"] is True
+
+
 def test_iter_images_skips_non_images_and_dot_paths(tmp_path) -> None:
     (tmp_path / "a.jpg").write_bytes(b"x")
     (tmp_path / "note.txt").write_bytes(b"x")
@@ -665,7 +677,7 @@ def test_caption_file_sends_the_lens_token_and_never_on_a_redirect(tmp_path, mon
         server.shutdown()
         server.server_close()
     assert record["final_caption"] == _lens_payload()["final_caption"]
-    assert calls == [("lens", url, ("LENS_API_TOKEN",))]
+    assert calls == [("lens", url, ("ARGUS_LENS_API_TOKEN", "LENS_API_TOKEN"))]
     assert seen[0] == ("POST", "/caption", "Bearer tok-made-up")
     assert seen[1] == ("GET", "/moved", None)
 
@@ -725,7 +737,7 @@ def test_the_bake_stops_when_lens_wants_a_token_it_has_not_got(monkeypatch) -> N
             pass
 
         def do_GET(self) -> None:
-            body = b'{"status": "ok", "api_token_required": true}'
+            body = b'{"status": "ok", "version": "9.1.0", "api_token_required": true}'
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -739,7 +751,7 @@ def test_the_bake_stops_when_lens_wants_a_token_it_has_not_got(monkeypatch) -> N
         with pytest.raises(SystemExit, match="ARGUS_LENS_API_TOKEN"):
             wait_until_ready(url, timeout_s=5)
         _fake_cortex_peers(monkeypatch, [])
-        wait_until_ready(url, timeout_s=5)
+        assert wait_until_ready(url, timeout_s=5) == "9.1.0"
     finally:
         server.shutdown()
         server.server_close()
@@ -797,3 +809,113 @@ def test_lens_url_rejects_query_fragment_and_missing_host(tmp_path) -> None:
             wait_until_ready(url, timeout_s=0.1)
     with pytest.raises(LensError, match="http"):
         _lens_endpoint("http://", "/caption")
+
+
+def test_each_caption_keeps_the_version_of_the_lens_that_wrote_it(tmp_path, monkeypatch) -> None:
+    """A later bake, against a newer lens, must not relabel the captions an older one wrote."""
+    monkeypatch.delenv("CAPTION_CACHE_KEY", raising=False)
+    photos, out, cache = tmp_path / "photos", tmp_path / "data", tmp_path / "cache"
+    photos.mkdir()
+    monkeypatch.setattr(
+        folder_mod, "caption_file", lambda _url, _path, _data: folder_mod.caption_record(_lens_payload())
+    )
+
+    def bake(version: str | None) -> dict[str, str | None]:
+        monkeypatch.setattr(folder_mod, "wait_until_ready", lambda _url: version)
+        folder_mod.stream_folder(photos, "http://127.0.0.1:9", out, cache=cache)
+        index = json.loads((out / "index.json").read_text(encoding="utf-8"))
+        return {p["provenance"]["title"]: p["caption"].get("lens_version") for p in index["photos"]}
+
+    (photos / "a.jpg").write_bytes(_jpeg("#112233"))
+    assert bake("9.1.0") == {"a": "9.1.0"}
+    (photos / "b.jpg").write_bytes(_jpeg("#445566"))
+    assert bake("9.2.0") == {"a": "9.1.0", "b": "9.2.0"}
+    (out / "index.json").unlink()  # only the caption cache is left to say which lens wrote them
+    (photos / "c.jpg").write_bytes(_jpeg("#778899"))
+    assert bake(None) == {"a": "9.1.0", "b": "9.2.0", "c": None}
+
+
+def test_cache_write_failure_does_not_abort_stream_folder(tmp_path, monkeypatch, capsys) -> None:
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    (photos / "a.jpg").write_bytes(_jpeg("#112233"))
+    (photos / "b.jpg").write_bytes(_jpeg("#445566"))
+    bad_cache = tmp_path / "not-a-dir"
+    bad_cache.write_text("file", encoding="utf-8")
+
+    monkeypatch.setattr(folder_mod, "wait_until_ready", lambda _url: None)
+    monkeypatch.setattr(
+        folder_mod, "caption_file", lambda _url, _path, _data: folder_mod.caption_record(_lens_payload())
+    )
+
+    stats = folder_mod.stream_folder(photos, "http://127.0.0.1:9", tmp_path / "data", cache=bad_cache)
+    assert stats.baked == 2
+    index = json.loads((tmp_path / "data" / "index.json").read_text(encoding="utf-8"))
+    assert index["queue"] == 0
+    assert len(index["photos"]) == 2
+    assert "could not cache" in capsys.readouterr().err
+
+
+def test_caption_cache_files_follow_umask_instead_of_0600(tmp_path, monkeypatch) -> None:
+    import hashlib
+    import os
+    import stat
+
+    monkeypatch.delenv("CAPTION_CACHE_KEY", raising=False)
+    cache = tmp_path / "cache"
+    sha = hashlib.sha256(_jpeg()).hexdigest()
+    old_umask = os.umask(0o022)
+    try:
+        folder_mod._write_cache(cache, sha, folder_mod.caption_record(_lens_payload()))
+        cache_file = cache / f"{sha}.json"
+        assert stat.S_IMODE(cache_file.stat().st_mode) == 0o644
+        assert remember_caption_choice(cache, sha, final_caption="updated", selected_category="setting") is True
+        assert stat.S_IMODE(cache_file.stat().st_mode) == 0o644
+    finally:
+        os.umask(old_umask)
+
+
+def test_folder_switch_keeps_cached_entries_with_a_chosen_final_caption(tmp_path, monkeypatch) -> None:
+    import hashlib
+
+    monkeypatch.delenv("CAPTION_CACHE_KEY", raising=False)
+    folder_a = tmp_path / "a"
+    folder_b = tmp_path / "b"
+    data = tmp_path / "data"
+    cache = tmp_path / "cache"
+    folder_a.mkdir()
+    folder_b.mkdir()
+    raw_a, raw_b, raw_c = _jpeg("#112233"), _jpeg("#445566"), _jpeg("#778899")
+    (folder_a / "a.jpg").write_bytes(raw_a)
+    (folder_a / "b.jpg").write_bytes(raw_b)
+    (folder_b / "c.jpg").write_bytes(raw_c)
+    sha_a = hashlib.sha256(raw_a).hexdigest()
+    sha_b = hashlib.sha256(raw_b).hexdigest()
+
+    monkeypatch.setattr(folder_mod, "wait_until_ready", lambda _url: None)
+    monkeypatch.setattr(
+        folder_mod, "caption_file", lambda _url, _path, _data: folder_mod.caption_record(_lens_payload())
+    )
+
+    folder_mod.stream_folder(folder_a, "http://127.0.0.1:9", data, cache=cache)
+    assert remember_caption_choice(cache, sha_a, final_caption="manual choice", selected_category="setting") is True
+
+    folder_mod.stream_folder(folder_b, "http://127.0.0.1:9", data, cache=cache)
+    assert not (cache / f"{sha_b}.json").exists()
+    assert (cache / f"{sha_a}.json").is_file()
+    saved = json.loads((cache / f"{sha_a}.json").read_text(encoding="utf-8"))
+    assert saved["final_caption"] == "manual choice"
+
+    # Switching back to folder A restores the manual choice without calling lens again; b.jpg was pruned.
+    recaptioned: list[str] = []
+
+    def _track_lens(_url, path, _data):
+        recaptioned.append(path.name)
+        return folder_mod.caption_record(_lens_payload())
+
+    monkeypatch.setattr(folder_mod, "caption_file", _track_lens)
+    folder_mod.stream_folder(folder_a, "http://127.0.0.1:9", data, cache=cache)
+    assert recaptioned == ["b.jpg"]
+    index = json.loads((data / "index.json").read_text(encoding="utf-8"))
+    by_id = {photo["id"]: photo for photo in index["photos"]}
+    assert by_id[sha_a[:16]]["caption"]["final_caption"] == "manual choice"
