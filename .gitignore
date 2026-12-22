@@ -10,6 +10,7 @@ __pycache__/
 .env.*
 !.env.example
 facet_lists.json
+.index.lock
 
 # Node (web/)
 node_modules/
