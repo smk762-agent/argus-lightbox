@@ -4,9 +4,13 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-`index.json` has its own contract version (currently `1.3`), documented in `bake/src/lightbox_bake/index.py`.
+`index.json` has its own contract version (currently `1.4`), documented in `bake/src/lightbox_bake/index.py`.
 
 ## [Unreleased]
+
+### Fixed
+
+- A black-and-white photo no longer shows a false "differs from what this lens version would assemble" note, or `black` and `white` in the Explain and Compare tabs where lens used `monochrome`. The bake now keeps lens's `metadata.monochrome` as `caption.monochrome` and recomposes with it. That's `index.json` **1.4**, an additive change. In a folder gallery, photos captioned before this keep the old result until `RECAPTION=1` (#58).
 
 ## [0.3.0] - 2026-12-21
 
