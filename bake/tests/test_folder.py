@@ -755,3 +755,43 @@ def test_the_bake_stops_when_lens_wants_a_token_it_has_not_got(monkeypatch) -> N
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_cache_write_failure_does_not_abort_stream_folder(tmp_path, monkeypatch, capsys) -> None:
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    (photos / "a.jpg").write_bytes(_jpeg("#112233"))
+    (photos / "b.jpg").write_bytes(_jpeg("#445566"))
+    bad_cache = tmp_path / "not-a-dir"
+    bad_cache.write_text("file", encoding="utf-8")
+
+    monkeypatch.setattr(folder_mod, "wait_until_ready", lambda _url: None)
+    monkeypatch.setattr(
+        folder_mod, "caption_file", lambda _url, _path, _data: folder_mod.caption_record(_lens_payload())
+    )
+
+    stats = folder_mod.stream_folder(photos, "http://127.0.0.1:9", tmp_path / "data", cache=bad_cache)
+    assert stats.baked == 2
+    index = json.loads((tmp_path / "data" / "index.json").read_text(encoding="utf-8"))
+    assert index["queue"] == 0
+    assert len(index["photos"]) == 2
+    assert "could not cache" in capsys.readouterr().err
+
+
+def test_caption_cache_files_follow_umask_instead_of_0600(tmp_path, monkeypatch) -> None:
+    import hashlib
+    import os
+    import stat
+
+    monkeypatch.delenv("CAPTION_CACHE_KEY", raising=False)
+    cache = tmp_path / "cache"
+    sha = hashlib.sha256(_jpeg()).hexdigest()
+    old_umask = os.umask(0o022)
+    try:
+        folder_mod._write_cache(cache, sha, folder_mod.caption_record(_lens_payload()))
+        cache_file = cache / f"{sha}.json"
+        assert stat.S_IMODE(cache_file.stat().st_mode) == 0o644
+        assert remember_caption_choice(cache, sha, final_caption="updated", selected_category="setting") is True
+        assert stat.S_IMODE(cache_file.stat().st_mode) == 0o644
+    finally:
+        os.umask(old_umask)
