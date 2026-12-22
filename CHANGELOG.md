@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `/docs` links to lens's current docs in the [Argus handbook](https://docs.dragonhound.dev/packages/lens/). The section links stay at the lens version the gallery was baked with. Lens's docs are not imported into this site (ADR-0016, proposed; #21).
+
 ## [0.3.0] - 2026-12-21
 
 ### Added
