@@ -672,26 +672,55 @@ def test_finish_gallery_and_upsert_photo_wait_for_index_lock(tmp_path) -> None:
     assert sha2[:16] in by_id
 
 
+def test_write_gallery_without_queue_waits_for_index_lock(tmp_path) -> None:
+    import fcntl
+    import threading
+
+    lock_path = tmp_path / ".index.lock"
+    with lock_path.open("a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        thread = threading.Thread(target=write_gallery, args=(tmp_path, []), kwargs={"source": "fixture"})
+        thread.start()
+        thread.join(timeout=0.15)
+        try:
+            assert thread.is_alive(), "write_gallery without queue did not wait for .index.lock"
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            thread.join(timeout=5)
+    assert (tmp_path / "index.json").is_file()
+
+
 def test_atomic_json_fsyncs_unique_temp_before_replace(tmp_path, monkeypatch) -> None:
     import os
     from pathlib import Path
 
     events: list[tuple] = []
+    fd_names: dict[int, str] = {}
+    real_open = os.open
     real_fsync = os.fsync
     real_replace = Path.replace
 
+    def spy_open(path: str | bytes | os.PathLike[str] | os.PathLike[bytes], *args, **kwargs) -> int:
+        fd = real_open(path, *args, **kwargs)
+        fd_names[fd] = Path(os.fsdecode(path)).name
+        return fd
+
     def spy_fsync(fd: int) -> None:
-        events.append(("fsync", fd))
+        events.append(("fsync", fd_names.get(fd)))
         real_fsync(fd)
 
     def spy_replace(self: Path, target: Path | str) -> Path:
         events.append(("replace", self.name, Path(target).name))
         return real_replace(self, target)
 
+    monkeypatch.setattr(os, "open", spy_open)
     monkeypatch.setattr(os, "fsync", spy_fsync)
     monkeypatch.setattr(Path, "replace", spy_replace)
 
     write_gallery(tmp_path, [], source="folder", queue=0)
     index_replace = next(i for i, e in enumerate(events) if e[0] == "replace" and e[2] == "index.json")
-    assert events[index_replace][1] != "index.json.tmp"
-    assert any(e[0] == "fsync" for e in events[:index_replace]), f"expected fsync before replace, got {events}"
+    temp_name = events[index_replace][1]
+    assert temp_name != "index.json.tmp"
+    assert any(e == ("fsync", temp_name) for e in events[:index_replace]), (
+        f"expected fsync of {temp_name} before replace, got {events}"
+    )
