@@ -743,3 +743,57 @@ def test_the_bake_stops_when_lens_wants_a_token_it_has_not_got(monkeypatch) -> N
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_serve_returns_404_when_file_disappears_between_resolve_and_read(tmp_path, monkeypatch) -> None:
+    import pytest
+
+    import lightbox_bake.serve as serve_mod
+
+    html, data = tmp_path / "html", tmp_path / "data"
+    html.mkdir()
+    (data / "images").mkdir(parents=True)
+    (html / "index.html").write_text("gallery", encoding="utf-8")
+    (data / "index.json").write_text("{}", encoding="utf-8")
+    target = data / "images" / "a.webp"
+    target.write_bytes(b"webp")
+
+    real_resolve = serve_mod._resolve
+
+    def vanishing_resolve(h: Path, d: Path, url_path: str) -> Path | None:
+        resolved = real_resolve(h, d, url_path)
+        if resolved == target.resolve():
+            resolved.unlink()
+        return resolved
+
+    monkeypatch.setattr(serve_mod, "_resolve", vanishing_resolve)
+    server, base = _serve(html, data)
+    try:
+        _wait_for(base + "/")
+        with pytest.raises(HTTPError) as exc:
+            urlopen(base + "/data/images/a.webp", timeout=5)
+        assert exc.value.code == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_lens_url_rejects_query_fragment_and_missing_host(tmp_path) -> None:
+    import pytest
+
+    from lightbox_bake.folder import LensError, _lens_endpoint, caption_file, wait_until_ready
+
+    assert _lens_endpoint("http://127.0.0.1:8100/prefix/", "/caption") == "http://127.0.0.1:8100/prefix/caption"
+    for url in (
+        "http://127.0.0.1:8100/#v1",
+        "http://127.0.0.1:8100/api?key=x",
+        "http://127.0.0.1:8100/?",
+    ):
+        with pytest.raises(LensError, match="query or fragment"):
+            _lens_endpoint(url, "/caption")
+        with pytest.raises(LensError, match="query or fragment"):
+            caption_file(url, tmp_path / "a.jpg", _jpeg())
+        with pytest.raises(SystemExit, match="query or fragment"):
+            wait_until_ready(url, timeout_s=0.1)
+    with pytest.raises(LensError, match="http"):
+        _lens_endpoint("http://", "/caption")
