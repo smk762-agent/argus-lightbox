@@ -505,3 +505,17 @@ def test_compose_passes_lens_its_new_setting_names_and_still_reads_the_old_ones(
     for old, new in _RENAMED.items():
         assert f"{new}: ${{{new}:-${{{old}:-}}}}" in lines, f"{new} does not fall back to {old}"
         assert not any(line.startswith(f"{old}:") for line in lines), f"{old} is still passed to a container"
+
+
+def test_gitignore_ignores_nextjs_env_files_but_keeps_example() -> None:
+    import subprocess
+
+    for path in (".env", ".env.local", "web/.env.local", "web/.env.development.local", "web/.env.production.local"):
+        res = subprocess.run(
+            ["git", "check-ignore", "--no-index", path], cwd=REPO, capture_output=True, text=True, timeout=10
+        )
+        assert res.returncode == 0, f"{path} should be ignored by .gitignore"
+    example = subprocess.run(
+        ["git", "check-ignore", "--no-index", ".env.example"], cwd=REPO, capture_output=True, text=True, timeout=10
+    )
+    assert example.returncode == 1, ".env.example must remain tracked"

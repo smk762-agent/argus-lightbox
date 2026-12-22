@@ -720,7 +720,7 @@ def test_a_refused_write_names_the_lens_token(tmp_path, monkeypatch) -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        with pytest.raises(LensError, match="ARGUS_LENS_API_TOKEN"):
+        with pytest.raises(LensError, match=r"(?=.*\bARGUS_LENS_API_TOKEN\b)(?=.*\bLENS_API_TOKEN\b)"):
             caption_file(f"http://127.0.0.1:{server.server_address[1]}", tmp_path / "a.jpg", _jpeg())
     finally:
         server.shutdown()
@@ -748,13 +748,67 @@ def test_the_bake_stops_when_lens_wants_a_token_it_has_not_got(monkeypatch) -> N
     url = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         _fake_cortex_peers(monkeypatch, [], token=None)
-        with pytest.raises(SystemExit, match="ARGUS_LENS_API_TOKEN"):
+        with pytest.raises(SystemExit, match=r"(?=.*\bARGUS_LENS_API_TOKEN\b)(?=.*\bLENS_API_TOKEN\b)"):
             wait_until_ready(url, timeout_s=5)
         _fake_cortex_peers(monkeypatch, [])
         assert wait_until_ready(url, timeout_s=5) == "9.1.0"
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_serve_returns_404_when_file_disappears_between_resolve_and_read(tmp_path, monkeypatch) -> None:
+    import pytest
+
+    import lightbox_bake.serve as serve_mod
+
+    html, data = tmp_path / "html", tmp_path / "data"
+    html.mkdir()
+    (data / "images").mkdir(parents=True)
+    (html / "index.html").write_text("gallery", encoding="utf-8")
+    (data / "index.json").write_text("{}", encoding="utf-8")
+    target = data / "images" / "a.webp"
+    target.write_bytes(b"webp")
+
+    real_resolve = serve_mod._resolve
+
+    def vanishing_resolve(h: Path, d: Path, url_path: str) -> Path | None:
+        resolved = real_resolve(h, d, url_path)
+        if resolved == target.resolve():
+            resolved.unlink()
+        return resolved
+
+    monkeypatch.setattr(serve_mod, "_resolve", vanishing_resolve)
+    server, base = _serve(html, data)
+    try:
+        _wait_for(base + "/")
+        with pytest.raises(HTTPError) as exc:
+            urlopen(base + "/data/images/a.webp", timeout=5)
+        assert exc.value.code == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_lens_url_rejects_query_fragment_and_missing_host(tmp_path) -> None:
+    import pytest
+
+    from lightbox_bake.folder import LensError, _lens_endpoint, caption_file, wait_until_ready
+
+    assert _lens_endpoint("http://127.0.0.1:8100/prefix/", "/caption") == "http://127.0.0.1:8100/prefix/caption"
+    for url in (
+        "http://127.0.0.1:8100/#v1",
+        "http://127.0.0.1:8100/api?key=x",
+        "http://127.0.0.1:8100/?",
+    ):
+        with pytest.raises(LensError, match="query or fragment"):
+            _lens_endpoint(url, "/caption")
+        with pytest.raises(LensError, match="query or fragment"):
+            caption_file(url, tmp_path / "a.jpg", _jpeg())
+        with pytest.raises(SystemExit, match="query or fragment"):
+            wait_until_ready(url, timeout_s=0.1)
+    with pytest.raises(LensError, match="http"):
+        _lens_endpoint("http://", "/caption")
 
 
 def test_each_caption_keeps_the_version_of_the_lens_that_wrote_it(tmp_path, monkeypatch) -> None:
@@ -865,3 +919,70 @@ def test_folder_switch_keeps_cached_entries_with_a_chosen_final_caption(tmp_path
     index = json.loads((data / "index.json").read_text(encoding="utf-8"))
     by_id = {photo["id"]: photo for photo in index["photos"]}
     assert by_id[sha_a[:16]]["caption"]["final_caption"] == "manual choice"
+
+
+def test_iter_images_refuses_symlinks_escaping_the_photo_folder(tmp_path) -> None:
+    outside = tmp_path / "secret.jpg"
+    outside.write_bytes(_jpeg("#112233"))
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    inside = photos / "inside.jpg"
+    inside.write_bytes(_jpeg("#445566"))
+    hidden = photos / ".hidden.jpg"
+    hidden.write_bytes(_jpeg("#778899"))
+    (photos / "escape.jpg").symlink_to(outside)
+    (photos / "linked_hidden.jpg").symlink_to(hidden)
+    assert iter_images(photos) == [inside]
+
+
+def test_lens_requests_refuse_cross_host_or_port_redirects(tmp_path) -> None:
+    import pytest
+
+    from lightbox_bake.folder import LensError, caption_file
+
+    target_hits: list[str] = []
+
+    class TargetHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            target_hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+    target_server = ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+    threading.Thread(target=target_server.serve_forever, daemon=True).start()
+    redirect_targets = [
+        f"http://127.0.0.1:{target_server.server_address[1]}/secret",
+        "http://169.254.169.254/latest/meta-data/",
+    ]
+    current_target = {"url": redirect_targets[0]}
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(302)
+            self.send_header("Location", current_target["url"])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    lens_server = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+    threading.Thread(target=lens_server.serve_forever, daemon=True).start()
+    try:
+        lens_url = f"http://127.0.0.1:{lens_server.server_address[1]}"
+        for dest in redirect_targets:
+            current_target["url"] = dest
+            with pytest.raises(LensError, match="redirect"):
+                caption_file(lens_url, tmp_path / "a.jpg", _jpeg())
+        assert target_hits == []
+    finally:
+        lens_server.shutdown()
+        lens_server.server_close()
+        target_server.shutdown()
+        target_server.server_close()

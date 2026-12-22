@@ -55,12 +55,6 @@
    "count": 1
   },
   {
-   "rule": "data-path-join",
-   "path": "bake/src/lightbox_bake/index.py",
-   "text": "raw = source.read_bytes() if sha256 and source.is_file() else None",
-   "count": 2
-  },
-  {
    "rule": "peer-url-fallback",
    "path": "bake/src/lightbox_bake/cli.py",
    "text": "folder.add_argument(\"--lens-url\", default=os.environ.get(\"LENS_URL\", \"http://127.0.0.1:8100\"))",

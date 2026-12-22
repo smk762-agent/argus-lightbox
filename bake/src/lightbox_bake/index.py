@@ -389,22 +389,37 @@ def regenerate_thumbs(out_dir: Path, blobs: Path) -> tuple[int, list[str]]:
     """
     path = out_dir / "index.json"
     index = json.loads(path.read_text(encoding="utf-8"))
+    blobs_root = blobs.resolve()
+    out_root = out_dir.resolve()
     skipped: list[str] = []
     updated = 0
     photos: list[dict] = []
     for photo in index["photos"]:
         photo_id, sha256 = str(photo["id"]), str(photo.get("sha256") or "")
-        source = blobs / sha256
-        raw = source.read_bytes() if sha256 and source.is_file() else None
+        if not _PHOTO_ID.fullmatch(photo_id):
+            skipped.append(f"{photo_id}: invalid photo id")
+            photos.append(photo)
+            continue
+        raw = None
+        if _SHA256.fullmatch(sha256):
+            try:
+                source = (blobs / sha256).resolve()
+                source.relative_to(blobs_root)
+                if source.is_file():
+                    raw = source.read_bytes()
+            except (OSError, ValueError):
+                raw = None
         if raw is None or hashlib.sha256(raw).hexdigest() != sha256:
             skipped.append(f"{photo_id}: no source image matching sha256 {sha256[:16]}")
             photos.append(photo)
             continue
         thumb_path = photo.get("thumb")
         try:
-            if not isinstance(thumb_path, str):
+            if not isinstance(thumb_path, str) or not thumb_path:
                 raise OSError("no thumb in the index entry")
-            with Image.open(out_dir / thumb_path) as thumb:
+            thumb_file = (out_dir / thumb_path).resolve()
+            thumb_file.relative_to(out_root)
+            with Image.open(thumb_file) as thumb:
                 thumb_width = thumb.width
             img, _ = decode(raw)
         except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:

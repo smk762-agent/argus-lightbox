@@ -59,11 +59,31 @@ class LensError(Exception):
     """Lens responded, but not with a caption for this image."""
 
 
-def _http_only_opener() -> urllib.request.OpenerDirector:
-    """An opener with only the http(s) handlers.
+class _SameHostRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow redirects only within the same http(s) host and port (or http:80 -> https:443 on the same host)."""
 
-    The default opener also opens ``file://``, ``ftp://`` and ``data:`` URLs, and follows a redirect to
-    ``ftp://``. ``_lens_endpoint`` checks the URL we start from; this covers wherever lens redirects us.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        orig = urlparse(req.full_url)
+        dest = urlparse(newurl)
+        if dest.scheme not in ("http", "https"):
+            raise urllib.error.URLError(f"refused redirect to non-http URL: {newurl}")
+        orig_port = orig.port or (443 if orig.scheme == "https" else 80)
+        dest_port = dest.port or (443 if dest.scheme == "https" else 80)
+        same_host = (dest.hostname or "").lower() == (orig.hostname or "").lower()
+        same_port = dest_port == orig_port or (
+            orig.scheme == "http" and dest.scheme == "https" and orig_port == 80 and dest_port == 443
+        )
+        if not same_host or not same_port:
+            raise urllib.error.URLError(f"refused redirect to another host or port: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _http_only_opener() -> urllib.request.OpenerDirector:
+    """An opener with only the http(s) handlers and same-host redirect checking.
+
+    The default opener also opens ``file://``, ``ftp://`` and ``data:`` URLs, and follows redirects to any
+    scheme or host. ``_lens_endpoint`` checks the URL we start from; ``_SameHostRedirectHandler`` keeps
+    redirects on the same host and port (preventing SSRF to link-local/metadata or other internal services).
     """
     opener = urllib.request.OpenerDirector()
     for handler in (
@@ -71,7 +91,7 @@ def _http_only_opener() -> urllib.request.OpenerDirector:
         urllib.request.HTTPHandler(),
         urllib.request.HTTPSHandler(),
         urllib.request.HTTPDefaultErrorHandler(),
-        urllib.request.HTTPRedirectHandler(),
+        _SameHostRedirectHandler(),
         urllib.request.HTTPErrorProcessor(),
         urllib.request.UnknownHandler(),  # without it, an unhandled scheme returns None rather than raising
     ):
@@ -83,16 +103,24 @@ _OPENER = _http_only_opener()
 
 
 def iter_images(root: Path, *, recursive: bool = True) -> list[Path]:
-    """Image files under *root*, skipping dotfiles and dot-directories."""
+    """Image files under *root*, skipping dotfiles, dot-directories, and symlinks leaving *root*."""
     if not root.is_dir():
         raise SystemExit(f"photo folder is not a directory: {root}")
+    root_resolved = root.resolve()
     paths = root.rglob("*") if recursive else root.iterdir()
     found: list[Path] = []
     for path in paths:
         if not path.is_file():
             continue
+        try:
+            resolved = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if not resolved.is_relative_to(root_resolved):
+            continue
         rel = path.relative_to(root)
-        if any(part.startswith(".") for part in rel.parts):
+        resolved_rel = resolved.relative_to(root_resolved)
+        if any(part.startswith(".") for part in rel.parts) or any(part.startswith(".") for part in resolved_rel.parts):
             continue
         if path.suffix.lower() not in IMAGE_SUFFIXES:
             continue
@@ -282,10 +310,13 @@ def _write_cache(cache: Path | None, sha256: str, caption: dict[str, Any]) -> No
 
 
 def _lens_endpoint(lens_url: str, path: str) -> str:
-    """``lens_url`` + ``path``, refusing anything but http(s): urllib would otherwise open file:// and ftp:// too."""
-    if urlparse(lens_url).scheme not in ("http", "https"):
+    """``lens_url`` + ``path``, refusing non-http(s) URLs, missing hosts, or query/fragment components."""
+    parsed = urlparse(lens_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise LensError(f"the lens URL must start with http:// or https://, not {lens_url!r}")
-    return lens_url.rstrip("/") + path
+    if parsed.query or parsed.fragment or "?" in lens_url or "#" in lens_url:
+        raise LensError(f"the lens URL must not include a query or fragment: {lens_url!r}")
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path.rstrip('/')}{path}"
 
 
 def wait_until_ready(lens_url: str, *, timeout_s: float = _READY_TIMEOUT_S) -> str | None:
@@ -308,7 +339,7 @@ def wait_until_ready(lens_url: str, *, timeout_s: float = _READY_TIMEOUT_S) -> s
                     body = _health_body(response)
                     if body.get("api_token_required") is True and not lens_auth_headers(lens_url):
                         raise SystemExit(
-                            f"lens at {lens_url} needs its service token: set ARGUS_LENS_API_TOKEN for lens and for "
+                            f"lens at {lens_url} needs its service token: set ARGUS_LENS_API_TOKEN (or LENS_API_TOKEN) for lens and for "
                             "the bake (over plain http, list the lens host:port in ARGUS_PLAIN_HTTP_KEY_HOSTS)"
                         )
                     return lens_version_record({"lens_version": body.get("version")})
@@ -388,7 +419,7 @@ def caption_file(lens_url: str, path: Path, data: bytes) -> dict[str, Any]:
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:300]
         if exc.code in (401, 503):
-            detail += " (lens may want its service token: set ARGUS_LENS_API_TOKEN for lens and for the bake)"
+            detail += " (lens may want its service token: set ARGUS_LENS_API_TOKEN (or LENS_API_TOKEN) for lens and for the bake)"
         raise LensError(f"HTTP {exc.code}: {detail}") from exc
     except urllib.error.URLError as exc:
         raise LensError(f"could not reach lens: {exc.reason}") from exc
