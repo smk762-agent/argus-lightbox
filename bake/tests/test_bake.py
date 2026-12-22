@@ -580,3 +580,87 @@ def test_local_path_decodes_file_uris_and_reads_drive_letters(tmp_path, monkeypa
     (tmp_path / "C:").mkdir()
     (tmp_path / "C:" / "a.jpg").write_bytes(b"x")
     assert _local_path("C:/a.jpg") is not None
+
+
+def _solid(color: str) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def _record(raw: bytes, *, sha256: str | None = None) -> SourceRecord:
+    caption = next(iter(fixture_records())).caption
+    return SourceRecord(uri="photo.jpg", sha256=sha256, caption=caption, load_bytes=lambda: raw)
+
+
+def test_finish_gallery_and_upsert_photo_wait_for_index_lock(tmp_path) -> None:
+    import fcntl
+    import threading
+
+    from lightbox_bake.index import finish_gallery, upsert_photo
+
+    raw1, raw2 = _solid("#112233"), _solid("#445566")
+    sha1, sha2 = hashlib.sha256(raw1).hexdigest(), hashlib.sha256(raw2).hexdigest()
+    assert upsert_photo(tmp_path, _record(raw1, sha256=sha1), source="folder", queue=0) is None
+
+    lock_path = tmp_path / ".index.lock"
+    with lock_path.open("a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        thread = threading.Thread(target=finish_gallery, args=(tmp_path,), kwargs={"source": "folder"})
+        thread.start()
+        thread.join(timeout=0.15)
+        try:
+            assert thread.is_alive(), "finish_gallery did not wait for .index.lock"
+            index = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+            index["photos"][0]["caption"]["final_caption"] = "chosen-caption"
+            (tmp_path / "index.json").write_text(json.dumps(index), encoding="utf-8")
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            thread.join(timeout=5)
+    after_finish = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+    assert after_finish["photos"][0]["caption"]["final_caption"] == "chosen-caption"
+
+    with lock_path.open("a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        thread = threading.Thread(
+            target=upsert_photo, args=(tmp_path, _record(raw2, sha256=sha2)), kwargs={"source": "folder", "queue": 0}
+        )
+        thread.start()
+        thread.join(timeout=0.15)
+        try:
+            assert thread.is_alive(), "upsert_photo did not wait for .index.lock"
+            index = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+            index["photos"][0]["caption"]["final_caption"] = "chosen-again"
+            (tmp_path / "index.json").write_text(json.dumps(index), encoding="utf-8")
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            thread.join(timeout=5)
+    after_upsert = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+    by_id = {p["id"]: p for p in after_upsert["photos"]}
+    assert by_id[sha1[:16]]["caption"]["final_caption"] == "chosen-again"
+    assert sha2[:16] in by_id
+
+
+def test_atomic_json_fsyncs_unique_temp_before_replace(tmp_path, monkeypatch) -> None:
+    import os
+    from pathlib import Path
+
+    events: list[tuple] = []
+    real_fsync = os.fsync
+    real_replace = Path.replace
+
+    def spy_fsync(fd: int) -> None:
+        events.append(("fsync", fd))
+        real_fsync(fd)
+
+    def spy_replace(self: Path, target: Path | str) -> Path:
+        events.append(("replace", self.name, Path(target).name))
+        return real_replace(self, target)
+
+    monkeypatch.setattr(os, "fsync", spy_fsync)
+    monkeypatch.setattr(Path, "replace", spy_replace)
+
+    write_gallery(tmp_path, [], source="folder", queue=0)
+    index_replace = next(i for i, e in enumerate(events) if e[0] == "replace" and e[2] == "index.json")
+    assert events[index_replace][1] != "index.json.tmp"
+    assert any(e[0] == "fsync" for e in events[:index_replace]), f"expected fsync before replace, got {events}"
