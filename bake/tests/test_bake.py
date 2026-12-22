@@ -725,3 +725,43 @@ def test_atomic_json_fsyncs_unique_temp_before_replace(tmp_path, monkeypatch) ->
     assert any(e == ("fsync", temp_name) for e in events[:index_replace]), (
         f"expected fsync of {temp_name} before replace, got {events}"
     )
+
+
+def test_regenerate_thumbs_refuses_traversal_in_sha256_and_thumb_path(tmp_path) -> None:
+    blobs = tmp_path / "blobs"
+    blobs.mkdir()
+    out = tmp_path / "out"
+    (out / "thumbs").mkdir(parents=True)
+
+    raw = _jpeg()
+    sha = hashlib.sha256(raw).hexdigest()
+    outside_img = tmp_path / "outside.jpg"
+    outside_img.write_bytes(raw)
+    (blobs / sha).symlink_to(outside_img)
+
+    # Also build a valid blob + real thumb outside out/ to verify thumb path traversal is refused.
+    good_raw = _jpeg()
+    good_sha = hashlib.sha256(good_raw).hexdigest()
+    (blobs / good_sha).write_bytes(good_raw)
+    outside_thumb = tmp_path / "outside.webp"
+    Image.new("RGB", (480, 360), "#336699").save(outside_thumb, "WEBP")
+    inside_thumb = out / "thumbs" / "0123456789abcdef.webp"
+    Image.new("RGB", (480, 360), "#336699").save(inside_thumb, "WEBP")
+
+    index = {
+        "version": "1.1",
+        "generated_at": "2026-01-01T00:00:00+00:00",
+        "source": "tape",
+        "lens_version": "0.19.1",
+        "categories": CATEGORIES,
+        "photos": [
+            {"id": "0123456789abcdef", "sha256": sha, "thumb": "thumbs/0123456789abcdef.webp"},
+            {"id": "fedcba9876543210", "sha256": good_sha, "thumb": "../outside.webp"},
+            {"id": "../bad", "sha256": good_sha, "thumb": "thumbs/0123456789abcdef.webp"},
+        ],
+    }
+    (out / "index.json").write_text(json.dumps(index), encoding="utf-8")
+
+    updated, skipped = regenerate_thumbs(out, blobs)
+    assert updated == 0
+    assert len(skipped) == 3
