@@ -191,3 +191,17 @@ def test_the_caption_cache_key_covers_every_caption_setting_compose_passes_to_le
         "ARGUS_REFINE_IMAGE", "ARGUS_OPENAI_COMPAT_MODEL", "ARGUS_OPENAI_COMPAT_PROMPT",
     ):  # fmt: skip
         assert f"${{{name}:" in key, f"{name} reaches lens but not CAPTION_CACHE_KEY"
+
+
+def test_gitignore_ignores_nextjs_env_files_but_keeps_example() -> None:
+    import subprocess
+
+    for path in (".env", ".env.local", "web/.env.local", "web/.env.development.local", "web/.env.production.local"):
+        res = subprocess.run(
+            ["git", "check-ignore", "--no-index", path], cwd=REPO, capture_output=True, text=True, timeout=10
+        )
+        assert res.returncode == 0, f"{path} should be ignored by .gitignore"
+    example = subprocess.run(
+        ["git", "check-ignore", "--no-index", ".env.example"], cwd=REPO, capture_output=True, text=True, timeout=10
+    )
+    assert example.returncode == 1, ".env.example must remain tracked"

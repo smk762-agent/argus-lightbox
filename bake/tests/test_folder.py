@@ -743,3 +743,70 @@ def test_the_bake_stops_when_lens_wants_a_token_it_has_not_got(monkeypatch) -> N
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_iter_images_refuses_symlinks_escaping_the_photo_folder(tmp_path) -> None:
+    outside = tmp_path / "secret.jpg"
+    outside.write_bytes(_jpeg("#112233"))
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    inside = photos / "inside.jpg"
+    inside.write_bytes(_jpeg("#445566"))
+    hidden = photos / ".hidden.jpg"
+    hidden.write_bytes(_jpeg("#778899"))
+    (photos / "escape.jpg").symlink_to(outside)
+    (photos / "linked_hidden.jpg").symlink_to(hidden)
+    assert iter_images(photos) == [inside]
+
+
+def test_lens_requests_refuse_cross_host_or_port_redirects(tmp_path) -> None:
+    import pytest
+
+    from lightbox_bake.folder import LensError, caption_file
+
+    target_hits: list[str] = []
+
+    class TargetHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            target_hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+    target_server = ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+    threading.Thread(target=target_server.serve_forever, daemon=True).start()
+    redirect_targets = [
+        f"http://127.0.0.1:{target_server.server_address[1]}/secret",
+        "http://169.254.169.254/latest/meta-data/",
+    ]
+    current_target = {"url": redirect_targets[0]}
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(302)
+            self.send_header("Location", current_target["url"])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    lens_server = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+    threading.Thread(target=lens_server.serve_forever, daemon=True).start()
+    try:
+        lens_url = f"http://127.0.0.1:{lens_server.server_address[1]}"
+        for dest in redirect_targets:
+            current_target["url"] = dest
+            with pytest.raises(LensError, match="redirect"):
+                caption_file(lens_url, tmp_path / "a.jpg", _jpeg())
+        assert target_hits == []
+    finally:
+        lens_server.shutdown()
+        lens_server.server_close()
+        target_server.shutdown()
+        target_server.server_close()

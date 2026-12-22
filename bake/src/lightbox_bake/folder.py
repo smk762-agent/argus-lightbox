@@ -60,11 +60,31 @@ class LensError(Exception):
     """Lens responded, but not with a caption for this image."""
 
 
-def _http_only_opener() -> urllib.request.OpenerDirector:
-    """An opener with only the http(s) handlers.
+class _SameHostRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow redirects only within the same http(s) host and port (or http:80 -> https:443 on the same host)."""
 
-    The default opener also opens ``file://``, ``ftp://`` and ``data:`` URLs, and follows a redirect to
-    ``ftp://``. ``_lens_endpoint`` checks the URL we start from; this covers wherever lens redirects us.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        orig = urlparse(req.full_url)
+        dest = urlparse(newurl)
+        if dest.scheme not in ("http", "https"):
+            raise urllib.error.URLError(f"refused redirect to non-http URL: {newurl}")
+        orig_port = orig.port or (443 if orig.scheme == "https" else 80)
+        dest_port = dest.port or (443 if dest.scheme == "https" else 80)
+        same_host = (dest.hostname or "").lower() == (orig.hostname or "").lower()
+        same_port = dest_port == orig_port or (
+            orig.scheme == "http" and dest.scheme == "https" and orig_port == 80 and dest_port == 443
+        )
+        if not same_host or not same_port:
+            raise urllib.error.URLError(f"refused redirect to another host or port: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _http_only_opener() -> urllib.request.OpenerDirector:
+    """An opener with only the http(s) handlers and same-host redirect checking.
+
+    The default opener also opens ``file://``, ``ftp://`` and ``data:`` URLs, and follows redirects to any
+    scheme or host. ``_lens_endpoint`` checks the URL we start from; ``_SameHostRedirectHandler`` keeps
+    redirects on the same host and port (preventing SSRF to link-local/metadata or other internal services).
     """
     opener = urllib.request.OpenerDirector()
     for handler in (
@@ -72,7 +92,7 @@ def _http_only_opener() -> urllib.request.OpenerDirector:
         urllib.request.HTTPHandler(),
         urllib.request.HTTPSHandler(),
         urllib.request.HTTPDefaultErrorHandler(),
-        urllib.request.HTTPRedirectHandler(),
+        _SameHostRedirectHandler(),
         urllib.request.HTTPErrorProcessor(),
         urllib.request.UnknownHandler(),  # without it, an unhandled scheme returns None rather than raising
     ):
@@ -84,16 +104,24 @@ _OPENER = _http_only_opener()
 
 
 def iter_images(root: Path, *, recursive: bool = True) -> list[Path]:
-    """Image files under *root*, skipping dotfiles and dot-directories."""
+    """Image files under *root*, skipping dotfiles, dot-directories, and symlinks leaving *root*."""
     if not root.is_dir():
         raise SystemExit(f"photo folder is not a directory: {root}")
+    root_resolved = root.resolve()
     paths = root.rglob("*") if recursive else root.iterdir()
     found: list[Path] = []
     for path in paths:
         if not path.is_file():
             continue
+        try:
+            resolved = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if not resolved.is_relative_to(root_resolved):
+            continue
         rel = path.relative_to(root)
-        if any(part.startswith(".") for part in rel.parts):
+        resolved_rel = resolved.relative_to(root_resolved)
+        if any(part.startswith(".") for part in rel.parts) or any(part.startswith(".") for part in resolved_rel.parts):
             continue
         if path.suffix.lower() not in IMAGE_SUFFIXES:
             continue
