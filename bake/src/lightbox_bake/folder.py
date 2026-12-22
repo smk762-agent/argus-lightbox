@@ -179,8 +179,16 @@ def _read_cache(cache: Path | None, sha256: str) -> dict[str, Any] | None:
         return None
 
 
+def _has_chosen_caption(path: Path) -> bool:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(payload, dict) and payload.get("caption_chosen") is True
+
+
 def prune_cache(cache: Path | None, keep: set[str]) -> int:
-    """Delete caption files whose sha256 is not in *keep*. Returns how many were removed."""
+    """Delete caption files whose sha256 is not in *keep*, keeping user-chosen captions. Returns how many were removed."""
     if cache is None or not cache.is_dir():
         return 0
     removed = 0
@@ -188,6 +196,8 @@ def prune_cache(cache: Path | None, keep: set[str]) -> int:
         if not path.is_file() or not path.name.endswith(".json"):
             continue
         if path.name.split(".", 1)[0] not in keep:
+            if _has_chosen_caption(path):
+                continue
             path.unlink()
             removed += 1
     return removed
@@ -219,6 +229,7 @@ def remember_caption_choice(cache: Path, sha256: str, *, final_caption: str, sel
         return False
     payload["final_caption"] = final_caption
     payload["selected_category"] = selected_category
+    payload["caption_chosen"] = True
     _replace_json(path, payload)
     return True
 

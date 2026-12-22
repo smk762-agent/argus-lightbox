@@ -743,3 +743,49 @@ def test_the_bake_stops_when_lens_wants_a_token_it_has_not_got(monkeypatch) -> N
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_folder_switch_keeps_cached_entries_with_a_chosen_final_caption(tmp_path, monkeypatch) -> None:
+    import hashlib
+
+    monkeypatch.delenv("CAPTION_CACHE_KEY", raising=False)
+    folder_a = tmp_path / "a"
+    folder_b = tmp_path / "b"
+    data = tmp_path / "data"
+    cache = tmp_path / "cache"
+    folder_a.mkdir()
+    folder_b.mkdir()
+    raw_a, raw_b, raw_c = _jpeg("#112233"), _jpeg("#445566"), _jpeg("#778899")
+    (folder_a / "a.jpg").write_bytes(raw_a)
+    (folder_a / "b.jpg").write_bytes(raw_b)
+    (folder_b / "c.jpg").write_bytes(raw_c)
+    sha_a = hashlib.sha256(raw_a).hexdigest()
+    sha_b = hashlib.sha256(raw_b).hexdigest()
+
+    monkeypatch.setattr(folder_mod, "wait_until_ready", lambda _url: None)
+    monkeypatch.setattr(
+        folder_mod, "caption_file", lambda _url, _path, _data: folder_mod.caption_record(_lens_payload())
+    )
+
+    folder_mod.stream_folder(folder_a, "http://127.0.0.1:9", data, cache=cache)
+    assert remember_caption_choice(cache, sha_a, final_caption="manual choice", selected_category="setting") is True
+
+    folder_mod.stream_folder(folder_b, "http://127.0.0.1:9", data, cache=cache)
+    assert not (cache / f"{sha_b}.json").exists()
+    assert (cache / f"{sha_a}.json").is_file()
+    saved = json.loads((cache / f"{sha_a}.json").read_text(encoding="utf-8"))
+    assert saved["final_caption"] == "manual choice"
+
+    # Switching back to folder A restores the manual choice without calling lens again; b.jpg was pruned.
+    recaptioned: list[str] = []
+
+    def _track_lens(_url, path, _data):
+        recaptioned.append(path.name)
+        return folder_mod.caption_record(_lens_payload())
+
+    monkeypatch.setattr(folder_mod, "caption_file", _track_lens)
+    folder_mod.stream_folder(folder_a, "http://127.0.0.1:9", data, cache=cache)
+    assert recaptioned == ["b.jpg"]
+    index = json.loads((data / "index.json").read_text(encoding="utf-8"))
+    by_id = {photo["id"]: photo for photo in index["photos"]}
+    assert by_id[sha_a[:16]]["caption"]["final_caption"] == "manual choice"
