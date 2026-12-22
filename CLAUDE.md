@@ -42,7 +42,7 @@ The rules a check enforces moved to [INVARIANTS.md](INVARIANTS.md). The one gap 
 
 ## Commands
 
-`make help` lists the targets. `make check` is what CI runs. After a bake change, run `make fixture` and commit the result. There's no host Node here; the Makefile falls back to `node:22-bookworm-slim` via Docker. Single tests: `cd bake && .venv/bin/pytest tests/test_bake.py::test_name -q`, `cd web && npx vitest run -t "name"`.
+Setup: `make install` (runs `cd bake && uv venv && uv pip install -e ".[dev,tape]"` and `cd web && npm ci`). `make help` lists the targets. `make check` is what CI runs. After a bake change, run `make fixture` and commit the result. There's no host Node here; the Makefile falls back to `node:22-bookworm-slim` via Docker. Single tests: `cd bake && .venv/bin/pytest tests/test_bake.py::test_name -q`, `cd web && npx vitest run -t "name"`.
 
 ## Conventions & gotchas
 
