@@ -80,9 +80,11 @@ def test_bake_imports_no_lens_server_internals_and_only_cortex_blobs() -> None:
             if isinstance(node, ast.Import):
                 names = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom) and node.module:
-                names = [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
+                names = [f"{node.module}.{alias.name}" for alias in node.names]
             for name in names:
-                if name == "argus_lens.server" or name.startswith(("argus_lens.server.", "argus_lens.cli")):
+                if name in ("argus_lens.server", "argus_lens.cli") or name.startswith(
+                    ("argus_lens.server.", "argus_lens.cli.")
+                ):
                     offenders.append(f"{path.name}: {name}")
                 if name.startswith("argus_cortex") and not any(
                     name == ok or name.startswith(f"{ok}.") for ok in allowed_cortex
@@ -149,12 +151,21 @@ def test_the_recorded_caption_is_published_even_when_recomposition_disagrees(tmp
 
 
 def test_the_lightbox_image_runs_as_a_non_root_user_that_owns_its_cache() -> None:
-    """The runtime stage's last USER is lightbox (uid 1000), and compose hands the cache and model volumes to that uid."""
+    """The bake and server run after USER lightbox (uid 1000), and compose hands the cache and model volumes to it."""
     lines = [line.strip() for line in (REPO / "Dockerfile").read_text().splitlines()]
     runtime = lines[max(i for i, line in enumerate(lines) if line.upper().startswith("FROM ")) :]
-    users = [line.split(None, 1)[1] for line in runtime if line.upper().startswith("USER ")]
-    assert users, "the runtime stage sets no USER, so the bake and the server run as root"
-    assert users[-1] == "lightbox"
+    user_indices = [i for i, line in enumerate(runtime) if line.upper().startswith("USER ")]
+    assert user_indices, "the runtime stage sets no USER, so the bake and the server run as root"
+    last_user_idx = user_indices[-1]
+    assert runtime[last_user_idx].split(None, 1)[1] == "lightbox"
+    assert not any(line.upper().startswith("RUN ") and "lightbox-bake" in line for line in runtime[:last_user_idx]), (
+        "a RUN step invokes lightbox-bake before USER lightbox"
+    )
+    assert any(
+        line.upper().startswith("ENTRYPOINT ") and "/entrypoint.sh" in line for line in runtime[last_user_idx + 1 :]
+    ), "ENTRYPOINT /entrypoint.sh must appear after USER lightbox"
+    entrypoint = (REPO / "docker" / "entrypoint.sh").read_text()
+    assert "lightbox_bake.serve" in entrypoint and "lightbox-bake folder" in entrypoint
     assert any("useradd --uid 1000 " in line and line.endswith("lightbox \\") for line in runtime)
     assert any("chown lightbox:lightbox /var/lib/lightbox" in line for line in runtime)
 
@@ -180,14 +191,142 @@ def test_compose_publishes_lens_and_the_gallery_on_loopback_unless_told_otherwis
     ]
 
 
+# Lens environment variables intentionally excluded from CAPTION_CACHE_KEY:
+# - API keys and service tokens authenticate requests without changing caption settings.
+# - Non-refinement peer URLs (COMFYUI_URL, ARGUS_COMFYUI_URL, ARGUS_OPENAI_COMPAT_BASE_URL, OCR/pose)
+#   do not change captions on their own (ComfyUI/openai-compat require a model name; OCR/pose are auxiliary).
+#   By contrast, OLLAMA_URL, ARGUS_OLLAMA_URL, and ARGUS_REFINE_BASE_URL enable or select refinement in
+#   docker/lens-backend.sh, so they ARE required in CAPTION_CACHE_KEY.
+# - Model-loading / optional runtime overrides not keyed by Compose.
+_NON_CACHE_LENS_SETTINGS = frozenset(
+    {
+        "OPENAI_API_KEY",
+        "REPLICATE_API_TOKEN",
+        "HF_TOKEN",
+        "NVIDIA_API_KEY",
+        "ARGUS_OPENAI_COMPAT_API_KEY",
+        "ARGUS_REFINE_API_KEY",
+        "ARGUS_LENS_API_TOKEN",
+        "LENS_API_TOKEN",
+        "COMFYUI_URL",
+        "ARGUS_COMFYUI_URL",
+        "ARGUS_OPENAI_COMPAT_BASE_URL",
+        "LENS_OCR_URL",
+        "ARGUS_OCR_URL",
+        "LENS_POSE_URL",
+        "ARGUS_PUPPET_URL",
+        "HF_TRUST_REMOTE_CODE",
+        "WD14_MODEL_REPO",
+        "RAM_VOCAB_PACKS",
+    }
+)
+
+
+def _lens_env_vars(compose_text: str) -> set[str]:
+    """Extract every ``${VAR...}`` name referenced in ``services.lens.environment``."""
+    import re
+
+    in_services = False
+    in_lens = False
+    lens_indent = 0
+    env_indent: int | None = None
+    found: set[str] = set()
+    for raw in compose_text.splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        stripped = line.strip()
+        if indent == 0:
+            in_services = stripped == "services:"
+            in_lens = False
+            env_indent = None
+            continue
+        if not in_services:
+            continue
+        if in_lens and indent <= lens_indent:
+            in_lens = False
+            env_indent = None
+        if not in_lens:
+            if stripped == "lens:":
+                in_lens = True
+                lens_indent = indent
+            continue
+        if env_indent is not None and indent <= env_indent:
+            env_indent = None
+        if env_indent is None:
+            if stripped == "environment:":
+                env_indent = indent
+            continue
+        found.update(re.findall(r"\$\{([A-Z0-9_]+)", stripped))
+    return found
+
+
 def test_the_caption_cache_key_covers_every_caption_setting_compose_passes_to_lens() -> None:
-    """Changing a setting that changes the caption must change CAPTION_CACHE_KEY, or the old caption is reused."""
+    """Every caption-shaping env var passed to lens in compose.yaml must appear in CAPTION_CACHE_KEY."""
+    compose_text = (REPO / "compose.yaml").read_text(encoding="utf-8")
     lines = _compose_lines()
     key = next(line for line in lines if line.startswith("CAPTION_CACHE_KEY:"))
-    # Settings that shape the caption. Keys, tokens, peer URLs and model directories do not.
-    for name in (
-        "ARGUS_BACKEND", "ARGUS_REFINE", "OLLAMA_MODEL", "OLLAMA_REFINE_MODEL", "COMFYUI_MODEL", "OLLAMA_URL",
-        "ARGUS_OLLAMA_URL", "ARGUS_REFINE_BASE_URL", "ARGUS_REFINE_MODEL", "ARGUS_REFINE_VARIANTS",
-        "ARGUS_REFINE_IMAGE", "ARGUS_OPENAI_COMPAT_MODEL", "ARGUS_OPENAI_COMPAT_PROMPT",
-    ):  # fmt: skip
+    lens_vars = _lens_env_vars(compose_text)
+    assert lens_vars, "could not parse services.lens.environment from compose.yaml"
+    caption_settings = sorted(lens_vars - _NON_CACHE_LENS_SETTINGS)
+    assert len(caption_settings) >= 13
+    for name in caption_settings:
         assert f"${{{name}:" in key, f"{name} reaches lens but not CAPTION_CACHE_KEY"
+
+
+def test_import_rule_allows_from_cortex_store_and_lens_client_but_rejects_cli_and_other_cortex(
+    tmp_path, monkeypatch
+) -> None:
+    import sys
+
+    import pytest
+
+    ok = tmp_path / "ok.py"
+    ok.write_text("from argus_cortex import store\nimport argus_lens.client\n", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "SRC", tmp_path)
+    test_bake_imports_no_lens_server_internals_and_only_cortex_blobs()
+
+    for bad_code in (
+        "from argus_cortex import db\n",
+        "import argus_cortex\n",
+        "import argus_lens.cli\n",
+        "from argus_lens.cli import main\n",
+        "from argus_lens import server\n",
+    ):
+        ok.write_text(bad_code, encoding="utf-8")
+        with pytest.raises(AssertionError):
+            test_bake_imports_no_lens_server_internals_and_only_cortex_blobs()
+
+
+def test_dockerfile_user_rule_rejects_bake_run_before_user_lightbox(tmp_path, monkeypatch) -> None:
+    import shutil
+    import sys
+
+    import pytest
+
+    dockerfile = (REPO / "Dockerfile").read_text(encoding="utf-8")
+    bad = dockerfile.replace("USER lightbox", "RUN lightbox-bake fixture\nUSER lightbox", 1)
+    assert bad != dockerfile
+    (tmp_path / "Dockerfile").write_text(bad, encoding="utf-8")
+    (tmp_path / "compose.yaml").write_text((REPO / "compose.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "Makefile").write_text((REPO / "Makefile").read_text(encoding="utf-8"), encoding="utf-8")
+    shutil.copytree(REPO / "docker", tmp_path / "docker")
+    monkeypatch.setattr(sys.modules[__name__], "REPO", tmp_path)
+    with pytest.raises(AssertionError, match="lightbox-bake before USER lightbox"):
+        test_the_lightbox_image_runs_as_a_non_root_user_that_owns_its_cache()
+
+
+def test_caption_cache_key_rule_fails_on_unlisted_lens_env_setting(tmp_path, monkeypatch) -> None:
+    import sys
+
+    import pytest
+
+    compose = (REPO / "compose.yaml").read_text(encoding="utf-8")
+    anchor = "      ARGUS_BACKEND: ${ARGUS_BACKEND:-}\n"
+    assert anchor in compose
+    patched = compose.replace(anchor, anchor + "      NEW_CAPTION_SETTING: ${NEW_CAPTION_SETTING:-}\n", 1)
+    (tmp_path / "compose.yaml").write_text(patched, encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "REPO", tmp_path)
+    with pytest.raises(AssertionError, match="NEW_CAPTION_SETTING"):
+        test_the_caption_cache_key_covers_every_caption_setting_compose_passes_to_lens()
