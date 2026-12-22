@@ -171,13 +171,21 @@ def _compose_lines() -> list[str]:
 
 def _strip_yaml_comment(raw: str) -> str:
     quote: str | None = None
+    escaped = False
     for i, ch in enumerate(raw):
-        if quote:
-            if ch == quote:
+        if quote == '"':
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                quote = None
+        elif quote == "'":
+            if ch == "'":
                 quote = None
         elif ch in ("'", '"'):
             quote = ch
-        elif ch == "#":
+        elif ch == "#" and (i == 0 or raw[i - 1] in (" ", "\t")):
             return raw[:i]
     return raw
 
@@ -215,7 +223,8 @@ def _compose_ports(text: str) -> list[str | dict[str, str]]:
         if not in_services or indent <= services_indent:
             continue
 
-        if ports_indent is not None and indent <= ports_indent:
+        is_seq_item = stripped == "-" or stripped.startswith("- ")
+        if ports_indent is not None and (indent < ports_indent or (indent == ports_indent and not is_seq_item)):
             ports_indent = None
             current_dict = None
             dict_indent = None
@@ -225,9 +234,13 @@ def _compose_ports(text: str) -> list[str | dict[str, str]]:
                 ports_indent = indent
             continue
 
-        if stripped.startswith("- "):
-            item = stripped[2:].strip()
-            if (": " in item or item.endswith(":")) and not item.startswith(("'", '"')):
+        if is_seq_item:
+            item = stripped[1:].strip()
+            if not item:
+                current_dict = {}
+                dict_indent = indent
+                entries.append(current_dict)
+            elif (": " in item or item.endswith(":")) and not item.startswith(("'", '"')):
                 key, val = item.split(":", 1)
                 current_dict = {key.strip(): _unquote_yaml_scalar(val)}
                 dict_indent = indent
@@ -269,6 +282,41 @@ def test_compose_port_check_rejects_unquoted_single_quoted_and_long_syntax_ports
         monkeypatch.setattr(sys.modules[__name__], "REPO", tmp_path)
         with pytest.raises(AssertionError):
             test_compose_publishes_lens_and_the_gallery_on_loopback_unless_told_otherwise()
+
+
+def test_strip_yaml_comment_preserves_mid_token_and_escaped_hashes() -> None:
+    assert _strip_yaml_comment("pattern: foo#bar # comment") == "pattern: foo#bar "
+    assert _strip_yaml_comment('val: "a\\"#b" # note') == 'val: "a\\"#b" '
+    assert _strip_yaml_comment('val: "a\\\\" # note') == 'val: "a\\\\" '
+    assert _strip_yaml_comment("# full comment") == ""
+    assert _strip_yaml_comment("color: #fff") == "color: "
+
+
+def test_compose_ports_parses_indentless_sequences() -> None:
+    compose = (
+        "services:\n"
+        "  web:\n"
+        "    ports:\n"
+        '    - "8100:8100"\n'
+        "    - 3000:3000\n"
+        "    environment:\n"
+        "      FOO: bar\n"
+        "  api:\n"
+        "    ports:\n"
+        "    - target: 8100\n"
+        '      published: "8100"\n'
+        "    -\n"
+        "      target: 3000\n"
+        '      published: "3000"\n'
+        "    environment:\n"
+        "      BAR: baz\n"
+    )
+    assert _compose_ports(compose) == [
+        "8100:8100",
+        "3000:3000",
+        {"target": "8100", "published": "8100"},
+        {"target": "3000", "published": "3000"},
+    ]
 
 
 def test_caption_cache_key_default_does_not_collide_with_ram_or_hybrid() -> None:
