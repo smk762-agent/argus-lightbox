@@ -8,10 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-22
+
+### Changed
+
+- **Upgrading a folder gallery that doesn't set `ARGUS_BACKEND` captions every photo again, once.** The default `CAPTION_CACHE_KEY` in `compose.yaml` said `ram` where lens ran `hybrid:ram+florence2`, so tags-only and hybrid captions could share a cache entry. It now names the hybrid default. Captions picked with "Use as final" before the upgrade are not carried over: they stay in the old cache files. To keep the old captions and choices, set `CAPTION_CACHE_KEY` in `.env` to the value the old file gave: `ram`, followed by any Ollama, ComfyUI, refine and OpenAI-compatible settings you use, in the order `compose.yaml` lists them (#102).
+
 ### Fixed
 
 - A black-and-white photo no longer shows a false "differs from what this lens version would assemble" note, or `black` and `white` in the Explain and Compare tabs where lens used `monochrome`. The bake now keeps lens's `metadata.monochrome` as `caption.monochrome` and recomposes with it. That's `index.json` **1.4**, an additive change. In a folder gallery, photos captioned before this keep the old result until `RECAPTION=1` (#58).
 - The hosted demo's tape is baked again with that fix, using argus-lens 0.17.0, the release that captioned it. Explain, Compare and the filters change for its 11 black-and-white photos; no caption changed (#58).
+- Switching `PHOTOS_DIR` and back keeps the captions picked with "Use as final". The bake no longer prunes a cache entry that holds one; `make purge` still clears everything. Only choices made from this version on are marked (#105).
+- Picking a final caption while a folder is still being captioned can no longer lose an update to `index.json`: the bake now takes the same lock as the caption choice (#100).
+- A caption that can't be written to the cache logs a warning and the bake goes on, where it stopped the whole bake. Cache files follow the umask (they were `0600`), and `index.json` and the cache are flushed to disk before they replace the old file (#100).
+- The Metadata tab leaves out an EXIF value that is `null`, where it showed "null mm" or "ƒ/null" (#101).
 
 ### Added
 
@@ -141,7 +151,8 @@ The first release: the standalone demo for argus-lens.
 - **Docs:** README, `docs/cli.md` (every subcommand and flag, and running without Docker), and the Argus suite map in `CLAUDE.md`.
 - **CI** on `dev` and `main`: ruff, pytest, eslint, tsc, vitest, the build, and the suite check.
 
-[Unreleased]: https://github.com/smk762/argus-lightbox/compare/v0.3.0...dev
+[Unreleased]: https://github.com/smk762/argus-lightbox/compare/v0.4.0...dev
+[0.4.0]: https://github.com/smk762/argus-lightbox/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/smk762/argus-lightbox/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/smk762/argus-lightbox/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/smk762/argus-lightbox/releases/tag/v0.1.0
