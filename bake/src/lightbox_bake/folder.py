@@ -277,7 +277,7 @@ def wait_until_ready(lens_url: str, *, timeout_s: float = _READY_TIMEOUT_S) -> N
                 if response.status == 200:
                     if _wants_token(response) and not lens_auth_headers(lens_url):
                         raise SystemExit(
-                            f"lens at {lens_url} needs its service token: set ARGUS_LENS_API_TOKEN for lens and for "
+                            f"lens at {lens_url} needs its service token: set ARGUS_LENS_API_TOKEN (or LENS_API_TOKEN) for lens and for "
                             "the bake (over plain http, list the lens host:port in ARGUS_PLAIN_HTTP_KEY_HOSTS)"
                         )
                     return
@@ -357,7 +357,7 @@ def caption_file(lens_url: str, path: Path, data: bytes) -> dict[str, Any]:
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:300]
         if exc.code in (401, 503):
-            detail += " (lens may want its service token: set ARGUS_LENS_API_TOKEN for lens and for the bake)"
+            detail += " (lens may want its service token: set ARGUS_LENS_API_TOKEN (or LENS_API_TOKEN) for lens and for the bake)"
         raise LensError(f"HTTP {exc.code}: {detail}") from exc
     except urllib.error.URLError as exc:
         raise LensError(f"could not reach lens: {exc.reason}") from exc

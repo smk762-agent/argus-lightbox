@@ -708,7 +708,7 @@ def test_a_refused_write_names_the_lens_token(tmp_path, monkeypatch) -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        with pytest.raises(LensError, match="ARGUS_LENS_API_TOKEN"):
+        with pytest.raises(LensError, match=r"(?=.*\bARGUS_LENS_API_TOKEN\b)(?=.*\bLENS_API_TOKEN\b)"):
             caption_file(f"http://127.0.0.1:{server.server_address[1]}", tmp_path / "a.jpg", _jpeg())
     finally:
         server.shutdown()
@@ -736,7 +736,7 @@ def test_the_bake_stops_when_lens_wants_a_token_it_has_not_got(monkeypatch) -> N
     url = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         _fake_cortex_peers(monkeypatch, [], token=None)
-        with pytest.raises(SystemExit, match="ARGUS_LENS_API_TOKEN"):
+        with pytest.raises(SystemExit, match=r"(?=.*\bARGUS_LENS_API_TOKEN\b)(?=.*\bLENS_API_TOKEN\b)"):
             wait_until_ready(url, timeout_s=5)
         _fake_cortex_peers(monkeypatch, [])
         wait_until_ready(url, timeout_s=5)
