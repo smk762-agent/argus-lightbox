@@ -8,11 +8,12 @@ import sys
 import types
 
 import pytest
+from argus_lens.assembly.composer import compose_caption_result
 from PIL import Image
 
 from lightbox_bake.cli import main
 from lightbox_bake.exif import read_exif
-from lightbox_bake.explain import CATEGORIES, explain
+from lightbox_bake.explain import CATEGORIES, explain, target_profile
 from lightbox_bake.fixture import SCENES, fixture_records
 from lightbox_bake.images import THUMB_MAX, THUMB_WIDTHS, render
 from lightbox_bake.index import CaptionChoiceError, build_index, choose_final_caption, regenerate_thumbs, write_gallery
@@ -92,6 +93,34 @@ def test_explain_facets_compare_and_drift() -> None:
     )
 
 
+def test_a_black_and_white_photo_is_recomposed_as_lens_assembled_it() -> None:
+    tags, prose = "man, suit, black, white, pose", "A group of men posing in front of a building."
+    recorded = compose_caption_result(
+        trigger_word="",
+        tags=tags,
+        prose=prose,
+        target_profile=target_profile(None),
+        backend_name="hybrid",
+        monochrome=True,
+    )
+    caption = {
+        "final_caption": recorded.final_caption,
+        "caption_variants": recorded.caption_variants,
+        "selected_category": recorded.selected_category,
+        "raw_tags": tags,
+        "raw_prose": prose,
+        "backend_name": "hybrid",
+        "monochrome": True,
+    }
+    derived = explain(caption)
+    assert derived["explain"]["drift"] is False
+    assert "monochrome" in [t for terms in derived["explain"]["buckets"]["tags"].values() for t in terms]
+    assert derived["compare"]["hybrid"]["final_caption"] == recorded.final_caption
+    # Without the flag the colour words stay, which is the false drift this guards against.
+    del caption["monochrome"]
+    assert explain(caption)["explain"]["drift"] is True
+
+
 def test_unclassified_ordinary_tags_are_filterable_and_sexual_tags_are_not() -> None:
     caption = {
         "final_caption": "",
@@ -166,7 +195,7 @@ def test_build_index_writes_renditions_and_prunes(tmp_path) -> None:
     assert stats.baked == len(SCENES)
     assert len(stats.skipped) == 3  # the duplicate, the missing bytes, the unreadable image
     index = json.loads((tmp_path / "index.json").read_text())
-    assert index["version"] == "1.3" and index["source"] == "fixture"
+    assert index["version"] == "1.4" and index["source"] == "fixture"
     assert index["categories"] == CATEGORIES
     photo = index["photos"][0]
     for key in ("id", "image", "thumb", "width", "height", "color", "caption", "explain", "compare", "facets", "exif"):
@@ -239,7 +268,7 @@ def test_regenerate_thumbs_keeps_everything_else(tmp_path) -> None:
 
     assert updated == 1 and len(skipped) == 1
     after = json.loads((out / "index.json").read_text())
-    assert after["version"] == "1.3" and after["generated_at"] == index["generated_at"]
+    assert after["version"] == "1.4" and after["generated_at"] == index["generated_at"]
     first, second = after["photos"]
     assert list(first)[: list(first).index("thumbs") + 1][-2:] == ["thumb", "thumbs"]
     assert [t["width"] for t in first["thumbs"]] == [240, 360, 480]
@@ -259,7 +288,8 @@ def test_tape_records_maps_lineage_rows(monkeypatch, tmp_path) -> None:
            {"target_category": "wardrobe"}, 2,
            {"refine": {"model": "qwen3:4b-instruct", "accepted": ["wardrobe"], "extra": 1},
             "backends": {"tag": "ram", "tag_model": "xinyu1205/recognize-anything-plus-model", "prose": "openai-compat",
-                         "prose_model": "qwen3-vl:8b-instruct", "prompt_preset": "straightforward", "base_url": "x"}},
+                         "prose_model": "qwen3-vl:8b-instruct", "prompt_preset": "straightforward", "base_url": "x"},
+            "monochrome": True},
            {"prose_prompt": "straightforward"})  # fmt: skip
     executed = {}
 
@@ -303,6 +333,7 @@ def test_tape_records_maps_lineage_rows(monkeypatch, tmp_path) -> None:
         "prose_model": "qwen3-vl:8b-instruct",
         "prompt_preset": "straightforward",
     }
+    assert record.caption["monochrome"] is True
     assert record.load_bytes() == img.read_bytes()  # blob store miss falls back to the local uri
     assert record.params == {"prose_prompt": "straightforward"}
 

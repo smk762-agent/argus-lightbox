@@ -126,6 +126,18 @@ def test_caption_record_keeps_the_recorded_backends_and_the_cache_round_trips_th
     assert _read_cache(tmp_path, sha)["backends"] == recorded["backends"]
 
 
+def test_caption_record_keeps_the_monochrome_flag_and_the_cache_round_trips_it(tmp_path, monkeypatch) -> None:
+    from lightbox_bake.folder import _read_cache, _write_cache
+
+    recorded = caption_record({**_lens_payload(), "metadata": {"monochrome": True}})
+    assert recorded["monochrome"] is True
+    assert "monochrome" not in caption_record({**_lens_payload(), "metadata": {"monochrome": False}})
+    monkeypatch.delenv("CAPTION_CACHE_KEY", raising=False)
+    sha = "ef" * 32
+    _write_cache(tmp_path, sha, recorded)
+    assert _read_cache(tmp_path, sha)["monochrome"] is True
+
+
 def test_iter_images_skips_non_images_and_dot_paths(tmp_path) -> None:
     (tmp_path / "a.jpg").write_bytes(b"x")
     (tmp_path / "note.txt").write_bytes(b"x")
