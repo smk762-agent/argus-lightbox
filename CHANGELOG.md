@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The bake's messages about a missing lens service token name `LENS_API_TOKEN` as well as `ARGUS_LENS_API_TOKEN`, since either one works.
+
 ## [0.4.0] - 2026-12-22
 
 ### Changed
