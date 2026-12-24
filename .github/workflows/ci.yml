@@ -50,11 +50,13 @@ jobs:
       - run: npm run build
 
   # Property-based UI testing (Bombadil) through argus-ci's reusable workflow: a browser is driven around
-  # the hosted demo's build at random for 3 minutes, checking web/bombadil/spec.ts in every state.
+  # the hosted demo's build at random for 1 minute, checking web/bombadil/spec.ts in every state.
   # continue-on-error stays until about two weeks of runs without a spurious failure (#84).
+  # The long run is bombadil-nightly.yml: 45 minutes, every night.
   bombadil:
     uses: smk762/argus-ci/.github/workflows/bombadil.yml@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0
     with:
+      time-limit: 1m
       working-directory: web
       build-command: >-
         LIGHTBOX_PRERENDER=1 NEXT_PUBLIC_DATA_URL=/data-tape NEXT_PUBLIC_DEMO_BANNER=1
